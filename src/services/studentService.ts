@@ -5,6 +5,15 @@ import { toValidUuid } from '../lib/uuidMapping';
 import { safeDepartmentId, safeProgrammeId, safeStudentId, safeOfferingId, safeGroupId, safeCategoryId, ensureProgrammeInSupabase, ensureDepartmentInSupabase } from '../lib/foreignKeyHelper';
 import { resilientInsert, resilientUpdate, resilientUpsert } from '../lib/resilientMutation';
 
+import { formatDobForInput } from '../utils/credentialValidation';
+import { mapStudentDbDuplicateError } from '../utils/studentDuplicateCheck';
+
+const toIsoDateOrNull = (raw?: string): string | null => {
+  if (!raw || !raw.trim()) return null;
+  const formatted = formatDobForInput(raw.trim());
+  return /^\d{4}-\d{2}-\d{2}$/.test(formatted) ? formatted : null;
+};
+
 export const studentService = {
   async getStudents(): Promise<{ data: Student[] | null; error: Error | null }> {
     try {
@@ -46,6 +55,10 @@ export const studentService = {
         verifiedDeptId = await ensureDepartmentInSupabase(student.homeDepartmentId || (student as any).departmentId);
       }
 
+      const isoDob = toIsoDateOrNull(student.dateOfBirth);
+      const cleanGender = student.gender?.trim() ? student.gender.trim().toUpperCase() : 'OTHER';
+      const cleanGuardianPhone = student.guardianPhone?.trim() || null;
+
       const payload: any = {
         admission_number: student.admissionNumber,
         roll_number: student.rollNumber || student.admissionNumber,
@@ -56,21 +69,31 @@ export const studentService = {
         email: student.email || null,
         mobile_number: mobile,
         phone: mobile,
+        date_of_birth: isoDob,
         home_department_id: verifiedDeptId,
         programme_id: verifiedProgId,
         current_semester: Number(student.currentSemester) || 1,
         year_of_study: Number(student.yearOfStudy) || Math.ceil((Number(student.currentSemester) || 1) / 2),
         admission_batch: student.admissionBatch || null,
-        blood_group: student.bloodGroup || null,
+        gender: cleanGender,
+        blood_group: student.bloodGroup?.trim() || null,
+        guardian_name: student.guardianName?.trim() || null,
+        guardian_phone: cleanGuardianPhone,
+        address: student.address?.trim() || null,
         status: student.status || 'ACTIVE'
       };
 
       const { data, error } = await resilientInsert('students', payload, true);
-      if (error) throw error;
+      if (error) {
+        const mapped = mapStudentDbDuplicateError(error.message, (error as any)?.code);
+        throw mapped ? new Error(mapped) : error;
+      }
       return { data: data ? mapStudentFromDb(data) : null, error: null };
     } catch (err: any) {
-      console.warn('Supabase studentService.createStudent fallback:', err?.message || err);
-      return { data: null, error: err };
+      const mapped = mapStudentDbDuplicateError(err?.message, err?.code);
+      const finalErr = mapped ? new Error(mapped) : (err instanceof Error ? err : new Error(String(err)));
+      console.warn('Supabase studentService.createStudent fallback:', finalErr.message);
+      return { data: null, error: finalErr };
     }
   },
 
@@ -82,12 +105,15 @@ export const studentService = {
       if (student.universityRegisterNumber !== undefined) payload.university_register_number = student.universityRegisterNumber;
       if (student.fullName !== undefined) payload.full_name = student.fullName;
       if (student.username !== undefined) payload.username = student.username;
-      if (student.password !== undefined) payload.password = student.password;
+      if (student.password !== undefined && student.password.trim() !== '') payload.password = student.password.trim();
       if (student.email !== undefined) payload.email = student.email;
       if (student.mobileNumber !== undefined || student.phone !== undefined || student.phoneNumber !== undefined) {
         const mobile = student.mobileNumber || student.phone || student.phoneNumber || null;
         payload.mobile_number = mobile;
         payload.phone = mobile;
+      }
+      if (student.dateOfBirth !== undefined) {
+        payload.date_of_birth = toIsoDateOrNull(student.dateOfBirth);
       }
       if (student.homeDepartmentId !== undefined || (student as any).departmentId !== undefined) {
         payload.home_department_id = await safeDepartmentId(student.homeDepartmentId || (student as any).departmentId);
@@ -98,16 +124,27 @@ export const studentService = {
       if (student.currentSemester !== undefined) payload.current_semester = Number(student.currentSemester);
       if (student.yearOfStudy !== undefined) payload.year_of_study = Number(student.yearOfStudy);
       if (student.admissionBatch !== undefined) payload.admission_batch = student.admissionBatch;
-      if (student.bloodGroup !== undefined) payload.blood_group = student.bloodGroup;
+      if (student.gender !== undefined) {
+        payload.gender = student.gender?.trim() ? student.gender.trim().toUpperCase() : 'OTHER';
+      }
+      if (student.bloodGroup !== undefined) payload.blood_group = student.bloodGroup?.trim() || null;
+      if (student.guardianName !== undefined) payload.guardian_name = student.guardianName?.trim() || null;
+      if (student.guardianPhone !== undefined) payload.guardian_phone = student.guardianPhone?.trim() || null;
+      if (student.address !== undefined) payload.address = student.address?.trim() || null;
       if (student.status !== undefined) payload.status = student.status;
 
       const validId = toValidUuid(id) || id;
       const { error } = await resilientUpdate('students', validId, payload);
-      if (error) throw error;
+      if (error) {
+        const mapped = mapStudentDbDuplicateError(error.message, (error as any)?.code);
+        throw mapped ? new Error(mapped) : error;
+      }
       return { success: true, error: null };
     } catch (err: any) {
-      console.warn('Supabase studentService.updateStudent fallback:', err?.message || err);
-      return { success: false, error: err };
+      const mapped = mapStudentDbDuplicateError(err?.message, err?.code);
+      const finalErr = mapped ? new Error(mapped) : (err instanceof Error ? err : new Error(String(err)));
+      console.warn('Supabase studentService.updateStudent fallback:', finalErr.message);
+      return { success: false, error: finalErr };
     }
   },
 

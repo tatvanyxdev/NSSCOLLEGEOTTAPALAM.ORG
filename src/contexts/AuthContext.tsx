@@ -123,6 +123,29 @@ interface AuthContextType {
   linkStudentProfile: (student: Student) => void;
   unlinkProfile: () => void;
   loginWithEmail: (email: string, pass: string) => Promise<{ error?: string }>;
+  requestEmailOtpLogin: (
+    email: string,
+    portalMode?: 'STUDENT' | 'STAFF' | 'ANY'
+  ) => Promise<{
+    success: boolean;
+    userType?: 'STUDENT' | 'FACULTY' | 'ADMIN';
+    cooldownSeconds?: number;
+    retryAfterSeconds?: number;
+    error?: string;
+  }>;
+  verifyEmailOtpLogin: (
+    email: string,
+    otpCode: string,
+    newPassword?: string
+  ) => Promise<{
+    success: boolean;
+    matchedRole?: UserRole;
+    userType?: 'STUDENT' | 'FACULTY' | 'ADMIN';
+    passwordUpdated?: boolean;
+    passwordError?: string;
+    retryAfterSeconds?: number;
+    error?: string;
+  }>;
   logout: () => Promise<void>;
   isLiveSupabase: boolean;
   sessionTimeoutWarning: boolean;
@@ -232,6 +255,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isWarningOpenRef = useRef<boolean>(false);
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
   const logoutRef = useRef<() => Promise<void>>(async () => {});
+  const suppressAuthAutoHydrateRef = useRef<boolean>(false);
 
   // Purge any legacy insecure auth/credential keys on boot and sync server security state
   useEffect(() => {
@@ -305,6 +329,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
       if (event === 'SIGNED_IN' && session?.access_token) {
+        if (suppressAuthAutoHydrateRef.current) {
+          return;
+        }
         try {
           const { data } = await supabase.rpc('complete_supabase_jwt_login', {
             p_device_fingerprint: getDeviceFingerprint()
@@ -805,6 +832,270 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const requestEmailOtpLogin = async (
+    email: string,
+    portalMode: 'STUDENT' | 'STAFF' | 'ANY' = 'ANY'
+  ): Promise<{
+    success: boolean;
+    userType?: 'STUDENT' | 'FACULTY' | 'ADMIN';
+    cooldownSeconds?: number;
+    retryAfterSeconds?: number;
+    error?: string;
+  }> => {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { success: false, error: 'Please enter a valid registered email address.' };
+    }
+
+    if (!isSupabaseConfigured || !supabase) {
+      return { success: false, error: 'Database authentication service unavailable.' };
+    }
+
+    const clientRate = securityShieldService.checkRateLimit('email_otp_req', 5, 60_000);
+    if (!clientRate.isAllowed) {
+      return {
+        success: false,
+        retryAfterSeconds: 60,
+        error: 'Too many OTP requests. Please wait 60 seconds before trying again.'
+      };
+    }
+
+    try {
+      const { data: prepData, error: prepErr } = await supabase.rpc('prepare_registered_otp_login', {
+        p_email: cleanEmail,
+        p_portal_mode: portalMode,
+        p_device_fingerprint: getDeviceFingerprint()
+      });
+
+      if (prepErr) {
+        const msg = prepErr.message || '';
+        if (/prepare_registered_otp_login/i.test(msg) || prepErr.code === 'PGRST202' || prepErr.code === '42883') {
+          return {
+            success: false,
+            error: 'Email OTP database setup is pending. Please run the latest Supabase OTP SQL migration first.'
+          };
+        }
+        return { success: false, error: msg || 'Unable to verify email registration.' };
+      }
+
+      if (!prepData?.success) {
+        await securityShieldService.syncFromServer(getDeviceFingerprint());
+        return {
+          success: false,
+          retryAfterSeconds: typeof prepData?.retry_after_seconds === 'number' ? prepData.retry_after_seconds : undefined,
+          error: prepData?.error || 'This email is not authorized for OTP login.'
+        };
+      }
+
+      const { error: otpError } = await supabase.auth.signInWithOtp({
+        email: cleanEmail,
+        options: {
+          shouldCreateUser: true
+        }
+      });
+
+      if (otpError) {
+        const rawMsg = otpError.message || '';
+        const waitMatch = rawMsg.match(/after\s+(\d+)\s+second/i);
+        const waitSecs = waitMatch ? Number(waitMatch[1]) : undefined;
+
+        if (
+          otpError.status === 429 ||
+          /rate limit|too many requests|only request this after|over_email_send_rate_limit/i.test(rawMsg)
+        ) {
+          return {
+            success: false,
+            retryAfterSeconds: waitSecs || 60,
+            error: waitSecs
+              ? `Please wait ${waitSecs} seconds before requesting another OTP.`
+              : 'Email OTP rate limit reached. Please wait a minute and try again.'
+          };
+        }
+
+        if (/signups not allowed/i.test(rawMsg)) {
+          return {
+            success: false,
+            error: 'Email OTP sign-in is disabled in Supabase Auth settings. Enable Email provider signups in Supabase Dashboard.'
+          };
+        }
+
+        return {
+          success: false,
+          error: rawMsg || 'Failed to send 6-digit OTP email. Please try again.'
+        };
+      }
+
+      return {
+        success: true,
+        userType: prepData.user_type as 'STUDENT' | 'FACULTY' | 'ADMIN' | undefined,
+        cooldownSeconds: Number(prepData.cooldown_seconds || 60)
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while sending OTP email.' };
+    }
+  };
+
+  const verifyEmailOtpLogin = async (
+    email: string,
+    otpCode: string,
+    newPassword?: string
+  ): Promise<{
+    success: boolean;
+    matchedRole?: UserRole;
+    userType?: 'STUDENT' | 'FACULTY' | 'ADMIN';
+    passwordUpdated?: boolean;
+    passwordError?: string;
+    retryAfterSeconds?: number;
+    error?: string;
+  }> => {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const cleanOtp = (otpCode || '').replace(/\s+/g, '');
+    const cleanNewPassword = (newPassword || '').trim();
+
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { success: false, error: 'Please enter a valid registered email address.' };
+    }
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      return { success: false, error: 'Enter the 6-digit numeric OTP sent to your email.' };
+    }
+    if (cleanNewPassword && cleanNewPassword.length < 4) {
+      return { success: false, error: 'New password must be at least 4 characters long.' };
+    }
+    if (!isSupabaseConfigured || !supabase) {
+      return { success: false, error: 'Database authentication service unavailable.' };
+    }
+
+    const clientRate = securityShieldService.checkRateLimit('email_otp_verify', 6, 60_000);
+    if (!clientRate.isAllowed) {
+      return {
+        success: false,
+        retryAfterSeconds: 60,
+        error: 'Too many OTP verification attempts. Please wait a moment and try again.'
+      };
+    }
+
+    setIsLoading(true);
+    suppressAuthAutoHydrateRef.current = true;
+    try {
+      // Pre-check server-side brute-force lockout
+      const { data: rlPre } = await supabase.rpc('check_otp_verification_rate_limit', {
+        p_email: cleanEmail,
+        p_success: null,
+        p_device_fingerprint: getDeviceFingerprint()
+      });
+      if (rlPre && rlPre.allowed === false) {
+        return {
+          success: false,
+          retryAfterSeconds: typeof rlPre.retry_after_seconds === 'number' ? rlPre.retry_after_seconds : undefined,
+          error: rlPre.error || 'Too many invalid OTP attempts. Please try again later.'
+        };
+      }
+
+      const { data: verifyData, error: verifyErr } = await supabase.auth.verifyOtp({
+        email: cleanEmail,
+        token: cleanOtp,
+        type: 'email'
+      });
+
+      if (verifyErr || !verifyData?.session) {
+        const { data: rlFail } = await supabase.rpc('check_otp_verification_rate_limit', {
+          p_email: cleanEmail,
+          p_success: false,
+          p_device_fingerprint: getDeviceFingerprint()
+        });
+        await securityShieldService.syncFromServer(getDeviceFingerprint());
+
+        if (rlFail?.locked) {
+          return {
+            success: false,
+            retryAfterSeconds: typeof rlFail.retry_after_seconds === 'number' ? rlFail.retry_after_seconds : 900,
+            error: rlFail.error || 'Too many invalid OTP attempts. Please wait 15 minutes before trying again.'
+          };
+        }
+
+        const rawMsg = verifyErr?.message || '';
+        let friendlyErr = 'Invalid or expired 6-digit OTP code. Please check your email or request a new code.';
+        if (/expired/i.test(rawMsg)) {
+          friendlyErr = 'This OTP code has expired or is invalid. Please request a fresh 6-digit code.';
+        } else if (verifyErr?.status === 429 || /rate limit|too many/i.test(rawMsg)) {
+          friendlyErr = 'Too many verification attempts. Please wait a few minutes and try again.';
+        }
+        if (typeof rlFail?.remaining_attempts === 'number' && rlFail.remaining_attempts > 0) {
+          friendlyErr += ` (${rlFail.remaining_attempts} attempt${rlFail.remaining_attempts === 1 ? '' : 's'} remaining)`;
+        }
+
+        return { success: false, error: friendlyErr };
+      }
+
+      // Match authenticated email against active registered faculty/students/admins & issue ERP session
+      const { data: jwtLogin, error: jwtErr } = await supabase.rpc('complete_supabase_jwt_login', {
+        p_device_fingerprint: getDeviceFingerprint()
+      });
+
+      if (jwtErr || !jwtLogin?.success || !jwtLogin.session_token) {
+        try {
+          await supabase.auth.signOut();
+        } catch {
+          // ignore
+        }
+        setInMemoryErpSessionToken(null);
+        return {
+          success: false,
+          error:
+            jwtLogin?.error ||
+            jwtErr?.message ||
+            'Your email could not be matched to an active student or faculty record.'
+        };
+      }
+
+      // Clear rate limits on verified login
+      try {
+        await supabase.rpc('check_otp_verification_rate_limit', {
+          p_email: cleanEmail,
+          p_success: true,
+          p_device_fingerprint: getDeviceFingerprint()
+        });
+      } catch {
+        // non-blocking cleanup
+      }
+
+      setInMemoryErpSessionToken(jwtLogin.session_token);
+
+      let passwordUpdated = false;
+      let passwordError: string | undefined;
+      if (cleanNewPassword) {
+        const { data: pwRes, error: pwErr } = await supabase.rpc('set_password_after_otp_login', {
+          p_new_password: cleanNewPassword
+        });
+        if (pwErr || !pwRes?.success) {
+          passwordError = pwRes?.error || pwErr?.message || 'Signed in via OTP, but could not update password.';
+        } else {
+          passwordUpdated = true;
+        }
+      }
+
+      const authed = hydrateAuthUserFromRpc(jwtLogin, verifyData.user?.user_metadata?.avatar_url);
+      if (passwordUpdated) {
+        authed.mustChangePassword = false;
+      }
+      setUser(authed);
+      await securityShieldService.syncFromServer(getDeviceFingerprint());
+
+      return {
+        success: true,
+        matchedRole: authed.activeRole,
+        userType: jwtLogin.user_type as 'STUDENT' | 'FACULTY' | 'ADMIN' | undefined,
+        passwordUpdated,
+        passwordError
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'OTP verification failed. Please try again.' };
+    } finally {
+      suppressAuthAutoHydrateRef.current = false;
+      setIsLoading(false);
+    }
+  };
+
   const clearInactivityTimers = useCallback(() => {
     if (warningTimerRef.current) {
       clearTimeout(warningTimerRef.current);
@@ -1076,6 +1367,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         linkStudentProfile,
         unlinkProfile,
         loginWithEmail,
+        requestEmailOtpLogin,
+        verifyEmailOtpLogin,
         logout,
         isLiveSupabase: isSupabaseConfigured,
         sessionTimeoutWarning,

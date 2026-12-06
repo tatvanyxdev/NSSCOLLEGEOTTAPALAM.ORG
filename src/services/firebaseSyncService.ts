@@ -227,7 +227,7 @@ export const firebaseSyncService = {
   // ---------------------------------------------------------------------------
   async syncGoogleAccountLink(link: GoogleAccountLink): Promise<boolean> {
     purgeLegacyGoogleLinkCache();
-    if (isFirestoreQuotaBlocked() || !hasVerifiedFirebaseUser()) return false;
+    if (isFirestoreOffline() || isFirestoreQuotaBlocked() || !hasVerifiedFirebaseUser()) return false;
 
     const authedEmail = firebaseAuth.currentUser?.email?.toLowerCase().trim();
     const targetEmail = link.email.toLowerCase().trim();
@@ -255,6 +255,8 @@ export const firebaseSyncService = {
     } catch (err) {
       if (isQuotaExhaustedError(err)) {
         markFirestoreQuotaBlocked(err);
+      } else if (isConnectivityError(err)) {
+        markFirestoreTemporarilyOffline();
       } else {
         console.warn('Firebase syncGoogleAccountLink error (handled):', err);
       }
@@ -291,7 +293,7 @@ export const firebaseSyncService = {
   async deleteGoogleAccountLink(email: string): Promise<boolean> {
     purgeLegacyGoogleLinkCache();
     const cleanEmail = email.toLowerCase().trim();
-    if (!cleanEmail || isFirestoreQuotaBlocked() || !hasVerifiedFirebaseUser()) return false;
+    if (!cleanEmail || isFirestoreOffline() || isFirestoreQuotaBlocked() || !hasVerifiedFirebaseUser()) return false;
 
     const authedEmail = firebaseAuth.currentUser?.email?.toLowerCase().trim();
     if (!authedEmail || authedEmail !== cleanEmail) return false;
@@ -304,6 +306,8 @@ export const firebaseSyncService = {
     } catch (err) {
       if (isQuotaExhaustedError(err)) {
         markFirestoreQuotaBlocked(err);
+      } else if (isConnectivityError(err)) {
+        markFirestoreTemporarilyOffline();
       } else {
         console.warn('Firebase deleteGoogleAccountLink error (handled):', err);
       }

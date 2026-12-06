@@ -299,6 +299,8 @@ export interface Faculty {
   isActive?: boolean;
   qualification?: string;
   joiningDate?: string;
+  googleEmail?: string;
+  googleUid?: string;
   mustChangePassword?: boolean;
   isInvited?: boolean;
   invitationSentAt?: string;

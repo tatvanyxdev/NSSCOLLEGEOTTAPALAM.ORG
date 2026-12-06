@@ -76,6 +76,150 @@ export interface DualAttendanceSummary {
   studentSpecialEvents: StudentSpecialEventDetail[];
 }
 
+export interface DualAttendanceLookupIndex {
+  studentMap: Map<string, Student>;
+  departmentMap: Map<string, Department>;
+  categoryMap: Map<string, CourseCategory>;
+  courseMap: Map<string, Course>;
+  offeringMap: Map<string, CourseOffering>;
+  groupMap: Map<string, CourseGroup>;
+  facultyMap: Map<string, Faculty>;
+  periodMap: Map<string, TimetablePeriod>;
+  primaryFacultyAssignByGroupMap: Map<string, FacultyCourseAssignment>;
+  registrationsByStudentMap: Map<string, StudentCourseRegistration[]>;
+  submittedSessionsByGroupMap: Map<string, ClassSession[]>;
+  attendanceByStudentAndSessionMap: Map<string, Map<string, AttendanceRecord>>;
+  specialRecordsByStudentMap: Map<string, SpecialAttendanceRecord[]>;
+  timetableEntriesByGroupMap: Map<string, TimetableEntry[]>;
+  specialEventMap: Map<string, SpecialAttendanceEvent>;
+  approvedEventIds: Set<string>;
+  pendingEventIds: Set<string>;
+}
+
+export function buildDualAttendanceLookupIndex(params: {
+  students: Student[];
+  departments: Department[];
+  courseCategories: CourseCategory[];
+  courses: Course[];
+  courseOfferings: CourseOffering[];
+  courseGroups: CourseGroup[];
+  faculty: Faculty[];
+  facultyAssignments: FacultyCourseAssignment[];
+  studentCourseRegistrations: StudentCourseRegistration[];
+  timetablePeriods: TimetablePeriod[];
+  timetableEntries: TimetableEntry[];
+  classSessions: ClassSession[];
+  attendanceRecords: AttendanceRecord[];
+  specialAttendanceEvents: SpecialAttendanceEvent[];
+  specialAttendanceRecords: SpecialAttendanceRecord[];
+}): DualAttendanceLookupIndex {
+  const studentMap = new Map<string, Student>();
+  params.students.forEach(s => studentMap.set(s.id, s));
+
+  const departmentMap = new Map<string, Department>();
+  params.departments.forEach(d => departmentMap.set(d.id, d));
+
+  const categoryMap = new Map<string, CourseCategory>();
+  params.courseCategories.forEach(c => categoryMap.set(c.id, c));
+
+  const courseMap = new Map<string, Course>();
+  params.courses.forEach(c => courseMap.set(c.id, c));
+
+  const offeringMap = new Map<string, CourseOffering>();
+  params.courseOfferings.forEach(o => offeringMap.set(o.id, o));
+
+  const groupMap = new Map<string, CourseGroup>();
+  params.courseGroups.forEach(g => groupMap.set(g.id, g));
+
+  const facultyMap = new Map<string, Faculty>();
+  params.faculty.forEach(f => facultyMap.set(f.id, f));
+
+  const periodMap = new Map<string, TimetablePeriod>();
+  params.timetablePeriods.forEach(p => periodMap.set(p.id, p));
+
+  const primaryFacultyAssignByGroupMap = new Map<string, FacultyCourseAssignment>();
+  params.facultyAssignments.forEach(fa => {
+    const existing = primaryFacultyAssignByGroupMap.get(fa.courseGroupId);
+    const isPrimary = fa.assignmentRole === 'PRIMARY' || fa.role === 'PRIMARY';
+    if (!existing || isPrimary) {
+      primaryFacultyAssignByGroupMap.set(fa.courseGroupId, fa);
+    }
+  });
+
+  const registrationsByStudentMap = new Map<string, StudentCourseRegistration[]>();
+  params.studentCourseRegistrations.forEach(r => {
+    const arr = registrationsByStudentMap.get(r.studentId);
+    if (arr) arr.push(r);
+    else registrationsByStudentMap.set(r.studentId, [r]);
+  });
+
+  const uniqueSessions = deduplicateClassSessions(params.classSessions);
+  const submittedSessionsByGroupMap = new Map<string, ClassSession[]>();
+  uniqueSessions.forEach(s => {
+    if (s.attendanceSubmitted && s.status !== 'CANCELLED') {
+      const arr = submittedSessionsByGroupMap.get(s.courseGroupId);
+      if (arr) arr.push(s);
+      else submittedSessionsByGroupMap.set(s.courseGroupId, [s]);
+    }
+  });
+
+  const attendanceByStudentAndSessionMap = new Map<string, Map<string, AttendanceRecord>>();
+  params.attendanceRecords.forEach(rec => {
+    let inner = attendanceByStudentAndSessionMap.get(rec.studentId);
+    if (!inner) {
+      inner = new Map<string, AttendanceRecord>();
+      attendanceByStudentAndSessionMap.set(rec.studentId, inner);
+    }
+    inner.set(rec.classSessionId, rec);
+  });
+
+  const specialRecordsByStudentMap = new Map<string, SpecialAttendanceRecord[]>();
+  params.specialAttendanceRecords.forEach(sr => {
+    const arr = specialRecordsByStudentMap.get(sr.studentId);
+    if (arr) arr.push(sr);
+    else specialRecordsByStudentMap.set(sr.studentId, [sr]);
+  });
+
+  const timetableEntriesByGroupMap = new Map<string, TimetableEntry[]>();
+  params.timetableEntries.forEach(te => {
+    const arr = timetableEntriesByGroupMap.get(te.courseGroupId);
+    if (arr) arr.push(te);
+    else timetableEntriesByGroupMap.set(te.courseGroupId, [te]);
+  });
+
+  const specialEventMap = new Map<string, SpecialAttendanceEvent>();
+  const approvedEventIds = new Set<string>();
+  const pendingEventIds = new Set<string>();
+  params.specialAttendanceEvents.forEach(ev => {
+    specialEventMap.set(ev.id, ev);
+    if (ev.status === 'APPROVED' || ev.status === 'APPLIED') {
+      approvedEventIds.add(ev.id);
+    } else if (ev.status === 'PENDING_PRINCIPAL' || ev.status === 'FORWARDED_TO_PRINCIPAL') {
+      pendingEventIds.add(ev.id);
+    }
+  });
+
+  return {
+    studentMap,
+    departmentMap,
+    categoryMap,
+    courseMap,
+    offeringMap,
+    groupMap,
+    facultyMap,
+    periodMap,
+    primaryFacultyAssignByGroupMap,
+    registrationsByStudentMap,
+    submittedSessionsByGroupMap,
+    attendanceByStudentAndSessionMap,
+    specialRecordsByStudentMap,
+    timetableEntriesByGroupMap,
+    specialEventMap,
+    approvedEventIds,
+    pendingEventIds
+  };
+}
+
 export interface DualCalculationInput {
   studentId: string;
   students: Student[];
@@ -94,6 +238,7 @@ export interface DualCalculationInput {
   attendanceRecords: AttendanceRecord[];
   specialAttendanceEvents: SpecialAttendanceEvent[];
   specialAttendanceRecords: SpecialAttendanceRecord[];
+  precomputedIndex?: DualAttendanceLookupIndex;
 }
 
 export function getPolicyBadgeLabel(policy: DepartmentAttendancePolicy): string {
@@ -226,11 +371,18 @@ export function calculateStudentDualAttendance(input: DualCalculationInput): Dua
     classSessions,
     attendanceRecords,
     specialAttendanceEvents,
-    specialAttendanceRecords
+    specialAttendanceRecords,
+    precomputedIndex
   } = input;
 
-  const targetStudent = students.find(s => s.id === studentId);
-  const homeDept = targetStudent ? departments.find(d => d.id === targetStudent.homeDepartmentId) : undefined;
+  const targetStudent = precomputedIndex
+    ? precomputedIndex.studentMap.get(studentId)
+    : students.find(s => s.id === studentId);
+  const homeDept = targetStudent
+    ? (precomputedIndex
+        ? precomputedIndex.departmentMap.get(targetStudent.homeDepartmentId)
+        : departments.find(d => d.id === targetStudent.homeDepartmentId))
+    : undefined;
   const policy: DepartmentAttendancePolicy =
     homeDept?.attendancePolicy === 'SESSION_STRICT' ? 'SESSION_STRICT' : 'HOUR_WISE';
   const policyLabel = getPolicyBadgeLabel(policy);
@@ -239,27 +391,40 @@ export function calculateStudentDualAttendance(input: DualCalculationInput): Dua
   const minAttPct = Number(settings?.minAttendancePercentage ?? 75);
   const warnAttPct = Number(settings?.warningAttendancePercentage ?? 70);
 
-  const uniqueClassSessions = deduplicateClassSessions(classSessions);
-  const periodMap = new Map<string, TimetablePeriod>(timetablePeriods.map(p => [p.id, p]));
-  const rawRegistrations = studentCourseRegistrations.filter(r => r.studentId === studentId);
+  const uniqueClassSessions = precomputedIndex ? null : deduplicateClassSessions(classSessions);
+  const periodMap = precomputedIndex
+    ? precomputedIndex.periodMap
+    : new Map<string, TimetablePeriod>(timetablePeriods.map(p => [p.id, p]));
+  const rawRegistrations = precomputedIndex
+    ? (precomputedIndex.registrationsByStudentMap.get(studentId) || [])
+    : studentCourseRegistrations.filter(r => r.studentId === studentId);
   const seenGroupIds = new Set<string>();
   const studentRegistrations = rawRegistrations.filter(r => {
     if (seenGroupIds.has(r.courseGroupId)) return false;
     seenGroupIds.add(r.courseGroupId);
     return true;
   });
-  const studentSpecialRecords = specialAttendanceRecords.filter(s => s.studentId === studentId);
+  const studentSpecialRecords = precomputedIndex
+    ? (precomputedIndex.specialRecordsByStudentMap.get(studentId) || [])
+    : specialAttendanceRecords.filter(s => s.studentId === studentId);
+  const studentAttendanceMap = precomputedIndex
+    ? precomputedIndex.attendanceByStudentAndSessionMap.get(studentId)
+    : undefined;
 
-  const approvedEventIds = new Set(
-    specialAttendanceEvents
-      .filter(e => e.status === 'APPROVED' || e.status === 'APPLIED')
-      .map(e => e.id)
-  );
-  const pendingEventIds = new Set(
-    specialAttendanceEvents
-      .filter(e => e.status === 'PENDING_PRINCIPAL' || e.status === 'FORWARDED_TO_PRINCIPAL')
-      .map(e => e.id)
-  );
+  const approvedEventIds = precomputedIndex
+    ? precomputedIndex.approvedEventIds
+    : new Set(
+        specialAttendanceEvents
+          .filter(e => e.status === 'APPROVED' || e.status === 'APPLIED')
+          .map(e => e.id)
+      );
+  const pendingEventIds = precomputedIndex
+    ? precomputedIndex.pendingEventIds
+    : new Set(
+        specialAttendanceEvents
+          .filter(e => e.status === 'PENDING_PRINCIPAL' || e.status === 'FORWARDED_TO_PRINCIPAL')
+          .map(e => e.id)
+      );
 
   let totalConducted = 0;
   let totalRegularPresent = 0;
@@ -291,21 +456,39 @@ export function calculateStudentDualAttendance(input: DualCalculationInput): Dua
   ];
 
   const coursesSummary: CourseAttendanceSummary[] = studentRegistrations.map(reg => {
-    const offering = courseOfferings.find(o => o.id === reg.courseOfferingId);
-    const course = courses.find(c => c.id === offering?.courseId);
-    const category = courseCategories.find(
-      cat => cat.id === reg.courseCategoryId || cat.id === course?.categoryId
-    );
-    const group = courseGroups.find(g => g.id === reg.courseGroupId);
-    const facultyAssign =
-      facultyAssignments.find(
-        fa => fa.courseGroupId === reg.courseGroupId && (fa.assignmentRole === 'PRIMARY' || fa.role === 'PRIMARY')
-      ) || facultyAssignments.find(fa => fa.courseGroupId === reg.courseGroupId);
-    const assignedFaculty = faculty.find(f => f.id === facultyAssign?.facultyId);
+    const offering = precomputedIndex
+      ? precomputedIndex.offeringMap.get(reg.courseOfferingId)
+      : courseOfferings.find(o => o.id === reg.courseOfferingId);
+    const course = offering
+      ? (precomputedIndex
+          ? precomputedIndex.courseMap.get(offering.courseId)
+          : courses.find(c => c.id === offering.courseId))
+      : undefined;
+    const category = precomputedIndex
+      ? (precomputedIndex.categoryMap.get(reg.courseCategoryId) ||
+         (course?.categoryId ? precomputedIndex.categoryMap.get(course.categoryId) : undefined))
+      : courseCategories.find(
+          cat => cat.id === reg.courseCategoryId || cat.id === course?.categoryId
+        );
+    const group = precomputedIndex
+      ? precomputedIndex.groupMap.get(reg.courseGroupId)
+      : courseGroups.find(g => g.id === reg.courseGroupId);
+    const facultyAssign = precomputedIndex
+      ? precomputedIndex.primaryFacultyAssignByGroupMap.get(reg.courseGroupId)
+      : (facultyAssignments.find(
+          fa => fa.courseGroupId === reg.courseGroupId && (fa.assignmentRole === 'PRIMARY' || fa.role === 'PRIMARY')
+        ) || facultyAssignments.find(fa => fa.courseGroupId === reg.courseGroupId));
+    const assignedFaculty = facultyAssign?.facultyId
+      ? (precomputedIndex
+          ? precomputedIndex.facultyMap.get(facultyAssign.facultyId)
+          : faculty.find(f => f.id === facultyAssign.facultyId))
+      : undefined;
 
-    const sessions = uniqueClassSessions.filter(
-      s => s.courseGroupId === reg.courseGroupId && s.attendanceSubmitted && s.status !== 'CANCELLED'
-    );
+    const sessions = precomputedIndex
+      ? (precomputedIndex.submittedSessionsByGroupMap.get(reg.courseGroupId) || [])
+      : (uniqueClassSessions || []).filter(
+          s => s.courseGroupId === reg.courseGroupId && s.attendanceSubmitted && s.status !== 'CANCELLED'
+        );
 
     let courseConducted = 0;
     let courseRegularPresent = 0;
@@ -317,9 +500,9 @@ export function calculateStudentDualAttendance(input: DualCalculationInput): Dua
     let courseCancelled = 0;
 
     sessions.forEach(sess => {
-      const att = attendanceRecords.find(
-        a => a.classSessionId === sess.id && a.studentId === studentId
-      );
+      const att = precomputedIndex
+        ? studentAttendanceMap?.get(sess.id)
+        : attendanceRecords.find(a => a.classSessionId === sess.id && a.studentId === studentId);
       const specialRec = studentSpecialRecords.find(
         s => s.date === sess.date && s.periodId === sess.periodId && approvedEventIds.has(s.eventId)
       );
@@ -400,7 +583,9 @@ export function calculateStudentDualAttendance(input: DualCalculationInput): Dua
     });
 
     // Approved special attendance where no normal class session ran
-    const groupTimetable = timetableEntries.filter(te => te.courseGroupId === reg.courseGroupId);
+    const groupTimetable = precomputedIndex
+      ? (precomputedIndex.timetableEntriesByGroupMap.get(reg.courseGroupId) || [])
+      : timetableEntries.filter(te => te.courseGroupId === reg.courseGroupId);
     studentSpecialRecords
       .filter(sr => approvedEventIds.has(sr.eventId))
       .forEach(sr => {
@@ -609,7 +794,9 @@ export function calculateStudentDualAttendance(input: DualCalculationInput): Dua
   // Collect student's special attendance events with details
   const studentEventsMap = new Map<string, { event: SpecialAttendanceEvent; count: number }>();
   studentSpecialRecords.forEach(sr => {
-    const ev = specialAttendanceEvents.find(e => e.id === sr.eventId);
+    const ev = precomputedIndex
+      ? precomputedIndex.specialEventMap.get(sr.eventId)
+      : specialAttendanceEvents.find(e => e.id === sr.eventId);
     if (ev) {
       if (!studentEventsMap.has(ev.id)) {
         studentEventsMap.set(ev.id, { event: ev, count: 1 });

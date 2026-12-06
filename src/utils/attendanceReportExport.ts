@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
 import { AggregatedAttendanceReport } from './attendanceAggregation';
 
 export type CsvExportTab = 'STUDENT_SUMMARY' | 'DATE_MATRIX' | 'CLASS_SUBJECT' | 'DAILY_REGISTER';
@@ -67,8 +67,10 @@ export async function exportAttendanceToExcelWorkbook(
     collegeName: string;
     scopeSummary: string;
     minPercentage: number;
+    fileLabel?: string;
   }
 ): Promise<string> {
+  const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook();
   wb.creator = 'NSS College Ottapalam FYUGP ERP';
   wb.created = new Date();
@@ -149,7 +151,7 @@ export async function exportAttendanceToExcelWorkbook(
     [10, 14, 18, 26, 12, 24, 10, 22, 13, 10, 14, 13, 10, 20, 13, 13, 13, 14, 18, 14]
   );
 
-  // Sheet 3: Date-Period Register Matrix (if columns exist)
+  // Sheet 3: Period-Wise Date Register Matrix (if columns exist)
   if (report.matrixColumns.length > 0 && report.matrixRows.length > 0) {
     const matrixHeaders = [
       'Roll No',
@@ -173,9 +175,9 @@ export async function exportAttendanceToExcelWorkbook(
     ]);
     addStyledSheet(
       wb,
-      'Date Register Matrix',
+      'Period Register Matrix',
       [matrixHeaders, ...matrixData],
-      [10, 16, 24, 10, ...report.matrixColumns.map(() => 14), 10, 8, 13]
+      [10, 16, 24, 10, ...report.matrixColumns.map(() => 15), 10, 8, 13]
     );
   }
 
@@ -259,7 +261,11 @@ export async function exportAttendanceToExcelWorkbook(
     [12, 20, 20, 22, 10, 12, 26, 16, 20, 10, 14, 16, 24, 14, 24, 20]
   );
 
-  const filename = buildSafeFilename('NSS_Attendance_Sheets', report.dateWindow.label, 'xlsx');
+  const filename = buildSafeFilename(
+    meta.fileLabel || 'NSS_Attendance_Sheets',
+    report.dateWindow.label,
+    'xlsx'
+  );
   const buffer = await wb.xlsx.writeBuffer();
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -273,7 +279,8 @@ export async function exportAttendanceToExcelWorkbook(
  */
 export function exportAttendanceToCsv(
   report: AggregatedAttendanceReport,
-  activeTab: CsvExportTab
+  activeTab: CsvExportTab,
+  fileLabel?: string
 ): string {
   let headers: string[] = [];
   let rows: unknown[][] = [];
@@ -410,8 +417,139 @@ export function exportAttendanceToCsv(
   ].join('\r\n');
 
   const blob = new Blob([csvLines], { type: 'text/csv;charset=utf-8;' });
-  const filename = buildSafeFilename(`NSS_Attendance_${activeTab}`, report.dateWindow.label, 'csv');
+  const filename = buildSafeFilename(
+    fileLabel || `NSS_Attendance_${activeTab}`,
+    report.dateWindow.label,
+    'csv'
+  );
   downloadBlob(blob, filename);
+  return filename;
+}
+
+export interface SinglePeriodSheetInput {
+  collegeName: string;
+  date: string;
+  periodLabel: string;
+  timing: string;
+  courseCode: string;
+  courseTitle: string;
+  groupName: string;
+  facultyName: string;
+  topicCovered?: string;
+  rows: {
+    rollNumber: string;
+    admissionNumber: string;
+    universityRegNo: string;
+    studentName: string;
+    departmentCode: string;
+    shortCode: string;
+    status: string;
+    remarks: string;
+  }[];
+}
+
+export async function exportSinglePeriodSheet(
+  input: SinglePeriodSheetInput,
+  format: 'xlsx' | 'csv' = 'xlsx'
+): Promise<string> {
+  const safeScope = `${input.periodLabel}_${input.courseCode}_${input.date}`;
+
+  if (format === 'csv') {
+    const metaLines = [
+      ['Institution', input.collegeName],
+      ['Date', input.date],
+      ['Period', `${input.periodLabel} (${input.timing})`],
+      ['Course', `${input.courseCode} - ${input.courseTitle}`],
+      ['Group', input.groupName],
+      ['Faculty', input.facultyName],
+      ['Topic Covered', input.topicCovered || '-'],
+      []
+    ];
+    const headers = [
+      'Roll No',
+      'Admission No',
+      'University Reg No',
+      'Student Name',
+      'Department',
+      'Mark',
+      'Status',
+      'Remarks'
+    ];
+    const dataRows = input.rows.map(r => [
+      r.rollNumber,
+      r.admissionNumber,
+      r.universityRegNo,
+      r.studentName,
+      r.departmentCode,
+      r.shortCode,
+      r.status,
+      r.remarks
+    ]);
+
+    const csvText = [...metaLines, headers, ...dataRows]
+      .map(line => line.map(escapeCsvCell).join(','))
+      .join('\r\n');
+    const filename = buildSafeFilename('Period_Attendance', safeScope, 'csv');
+    downloadBlob(new Blob([csvText], { type: 'text/csv;charset=utf-8;' }), filename);
+    return filename;
+  }
+
+  const { default: ExcelJS } = await import('exceljs');
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'NSS College Ottapalam FYUGP ERP';
+  wb.created = new Date();
+
+  const presentCount = input.rows.filter(r => r.shortCode === 'P' || r.shortCode === 'DL' || r.shortCode === 'OD' || r.shortCode === 'SP').length;
+  const absentCount = input.rows.filter(r => r.shortCode === 'A').length;
+
+  const sheetRows: (string | number)[][] = [
+    ['Institution', input.collegeName],
+    ['Date', input.date],
+    ['Period', `${input.periodLabel} (${input.timing})`],
+    ['Course', `${input.courseCode} - ${input.courseTitle}`],
+    ['Batch / Group', input.groupName],
+    ['Faculty', input.facultyName],
+    ['Topic Covered', input.topicCovered || '-'],
+    ['Summary', `Total: ${input.rows.length} | Attended: ${presentCount} | Absent: ${absentCount}`],
+    [''],
+    ['Roll No', 'Admission No', 'University Reg No', 'Student Name', 'Department', 'Mark', 'Status', 'Remarks'],
+    ...input.rows.map(r => [
+      r.rollNumber,
+      r.admissionNumber,
+      r.universityRegNo,
+      r.studentName,
+      r.departmentCode,
+      r.shortCode,
+      r.status,
+      r.remarks
+    ])
+  ];
+
+  const ws = wb.addWorksheet(input.periodLabel.slice(0, 31));
+  sheetRows.forEach((row, idx) => {
+    const safeRow = row.map(c => (typeof c === 'number' ? c : sanitizeSpreadsheetCell(c)));
+    const added = ws.addRow(safeRow);
+    if (idx === 9 || idx < 8) {
+      if (idx === 9) added.font = { bold: true };
+    }
+  });
+  ws.columns = [
+    { width: 12 },
+    { width: 15 },
+    { width: 20 },
+    { width: 28 },
+    { width: 14 },
+    { width: 10 },
+    { width: 18 },
+    { width: 24 }
+  ];
+
+  const filename = buildSafeFilename('Period_Attendance', safeScope, 'xlsx');
+  const buffer = await wb.xlsx.writeBuffer();
+  downloadBlob(
+    new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    filename
+  );
   return filename;
 }
 

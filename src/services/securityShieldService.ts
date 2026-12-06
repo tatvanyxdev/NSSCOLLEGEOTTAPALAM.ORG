@@ -249,7 +249,8 @@ export const securityShieldService = {
     records: Array<{ studentId: string; status: string; remarks?: string }>,
     _facultyId: string,
     topicCovered?: string,
-    actorRole?: string
+    actorRole?: string,
+    isOfflineSync = false
   ): Promise<{ isValid: boolean; reason?: string }> {
     if (this.isDatabaseConnectionPaused()) {
       return {
@@ -284,12 +285,14 @@ export const securityShieldService = {
       };
     }
 
-    const rateCheck = this.checkRateLimit('submit_attendance', 6, 2500);
+    const rateCheck = isOfflineSync
+      ? this.checkRateLimit('sync_offline_attendance', 30, 5000)
+      : this.checkRateLimit('submit_attendance', 6, 2500);
     if (!rateCheck.isAllowed) {
       await this.reportIncident({
         severity: 'HIGH',
         vector: 'RAPID_BURST_ATTENDANCE_BOT',
-        description: `Burst attendance submissions detected (${rateCheck.requestCount} requests in 2.5s). Automated script suspected.`,
+        description: `Burst attendance submissions detected (${rateCheck.requestCount} requests). Automated script suspected.`,
         targetResource: 'submit_session_attendance',
         actionTaken: 'CIRCUIT_BREAKER_TRIPPED_TEMPORARY_BLOCK'
       });

@@ -245,7 +245,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           : []),
         ...(activeRole === 'SUPER_ADMIN'
           ? [
-              { id: 'credentials', label: 'User Credentials', icon: KeyRound },
+              { id: 'credentials', label: 'Student Credentials', icon: KeyRound },
               { id: 'settings', label: 'Settings', icon: Settings }
             ]
           : [])

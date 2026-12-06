@@ -123,18 +123,18 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           {/* Left Column: Quick Bento Credentials & Overview */}
           <div className="lg:col-span-6 space-y-3 sm:space-y-4">
             <div className="grid grid-cols-2 gap-2 sm:gap-3">
-              <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white dark:bg-gradient-to-br dark:from-blue-950/40 dark:via-slate-900 dark:to-slate-950 border border-slate-200 dark:border-blue-500/30 backdrop-blur-md shadow-xs hover:border-blue-400/60 transition-all hover:-translate-y-0.5 group">
+              <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white dark:bg-gradient-to-br dark:from-blue-950/60 dark:via-slate-900 dark:to-slate-950 border border-slate-200 dark:border-blue-500/30 shadow-xs hover:border-blue-400/60 transition-[border-color,transform] duration-150 hover:-translate-y-0.5 group">
                 <span className="text-[8.5px] sm:text-[10px] text-blue-600 dark:text-blue-300 font-bold uppercase tracking-wider block">Affiliation</span>
                 <span className="text-[11px] sm:text-sm font-bold text-slate-900 dark:text-white block mt-0.5 group-hover:text-blue-600 dark:group-hover:text-blue-300 transition-colors leading-snug">University of Calicut</span>
                 <span className="text-[9.5px] sm:text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5 truncate">Govt.-Aided Institution</span>
               </div>
-              <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white dark:bg-gradient-to-br dark:from-emerald-950/40 dark:via-slate-900 dark:to-slate-950 border border-slate-200 dark:border-emerald-500/30 backdrop-blur-md shadow-xs hover:border-emerald-400/60 transition-all hover:-translate-y-0.5 group">
+              <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white dark:bg-gradient-to-br dark:from-emerald-950/60 dark:via-slate-900 dark:to-slate-950 border border-slate-200 dark:border-emerald-500/30 shadow-xs hover:border-emerald-400/60 transition-[border-color,transform] duration-150 hover:-translate-y-0.5 group">
                 <span className="text-[8.5px] sm:text-[10px] text-emerald-600 dark:text-emerald-300 font-bold uppercase tracking-wider block">Programmes</span>
                 <span className="text-[11px] sm:text-sm font-bold text-slate-900 dark:text-white block mt-0.5 group-hover:text-emerald-600 dark:group-hover:text-emerald-300 transition-colors leading-snug">19 UG & PG Honours</span>
                 <span className="text-[9.5px] sm:text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5 truncate">Arts, Science, Commerce</span>
               </div>
               {/* NSS Units 36 & 94 with Official NSS Wheel Logo */}
-              <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white dark:bg-gradient-to-br dark:from-blue-950/50 dark:via-slate-900 dark:to-rose-950/40 border border-slate-200 dark:border-amber-500/30 backdrop-blur-md shadow-xs hover:border-amber-400/60 transition-all hover:-translate-y-0.5 group relative overflow-hidden">
+              <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white dark:bg-gradient-to-br dark:from-blue-950/60 dark:via-slate-900 dark:to-rose-950/50 border border-slate-200 dark:border-amber-500/30 shadow-xs hover:border-amber-400/60 transition-[border-color,transform] duration-150 hover:-translate-y-0.5 group relative overflow-hidden">
                 <div className="flex items-center justify-between gap-1.5 sm:gap-2">
                   <div className="min-w-0 flex-1">
                     <span className="text-[8.5px] sm:text-[10px] text-amber-700 dark:text-amber-300 font-bold uppercase tracking-wider block">NSS Wing</span>
@@ -154,7 +154,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   </div>
                 </div>
               </div>
-              <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white dark:bg-gradient-to-br dark:from-rose-950/40 dark:via-slate-900 dark:to-slate-950 border border-slate-200 dark:border-rose-500/30 backdrop-blur-md shadow-xs hover:border-rose-400/60 transition-all hover:-translate-y-0.5 group">
+              <div className="p-2.5 sm:p-4 rounded-xl sm:rounded-2xl bg-white dark:bg-gradient-to-br dark:from-rose-950/60 dark:via-slate-900 dark:to-slate-950 border border-slate-200 dark:border-rose-500/30 shadow-xs hover:border-rose-400/60 transition-[border-color,transform] duration-150 hover:-translate-y-0.5 group">
                 <span className="text-[8.5px] sm:text-[10px] text-rose-600 dark:text-rose-300 font-bold uppercase tracking-wider block">Management</span>
                 <span className="text-[11px] sm:text-sm font-bold text-slate-900 dark:text-white block mt-0.5 group-hover:text-rose-600 dark:group-hover:text-rose-300 transition-colors leading-snug">Nair Service Society</span>
                 <span className="text-[9.5px] sm:text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5 truncate">Founded 1961 by Mannam</span>
@@ -162,7 +162,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             </div>
 
             {/* Campus Fast-Track & Digital Services Hub */}
-            <div className="bg-white dark:bg-gradient-to-br dark:from-slate-900/95 dark:via-slate-900/85 dark:to-slate-950 border border-slate-200 dark:border-slate-800 hover:border-amber-400/40 rounded-xl sm:rounded-2xl p-2.5 sm:p-4 transition-all duration-200 shadow-xs dark:shadow-xl backdrop-blur-md">
+            <div className="bg-white dark:bg-gradient-to-br dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 border border-slate-200 dark:border-slate-800 hover:border-amber-400/40 rounded-xl sm:rounded-2xl p-2.5 sm:p-4 transition-colors duration-200 shadow-xs dark:shadow-xl">
               <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-slate-800/80">
                 <div className="flex items-center gap-1.5 sm:gap-2">
                   <span className="p-1 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-300 border border-amber-500/20">
@@ -189,13 +189,13 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 <button
                   type="button"
                   onClick={onLoginClick}
-                  className="p-1.5 sm:p-2.5 rounded-lg sm:rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-950/70 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-800 hover:border-amber-400/40 text-left transition-all group flex flex-col justify-between cursor-pointer"
+                  className="p-1.5 sm:p-2.5 rounded-lg sm:rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-950/70 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-800 hover:border-amber-400/40 text-left transition-colors group flex flex-col justify-between cursor-pointer"
                 >
                   <div className="flex items-center justify-between w-full mb-1">
                     <span className="p-1 rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400 group-hover:scale-105 transition-transform">
                       <Clock className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
                     </span>
-                    <ArrowRight className="w-2.5 sm:w-3 h-2.5 sm:h-3 text-slate-400 group-hover:text-amber-600 dark:group-hover:text-amber-300 group-hover:translate-x-0.5 transition-all" />
+                    <ArrowRight className="w-2.5 sm:w-3 h-2.5 sm:h-3 text-slate-400 group-hover:text-amber-600 dark:group-hover:text-amber-300 group-hover:translate-x-0.5 transition-transform" />
                   </div>
                   <div>
                     <span className="text-[9.5px] sm:text-[11px] font-bold text-slate-900 dark:text-white block group-hover:text-amber-700 dark:group-hover:text-amber-200 transition-colors">
@@ -211,13 +211,13 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 <button
                   type="button"
                   onClick={onLoginClick}
-                  className="p-1.5 sm:p-2.5 rounded-lg sm:rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-950/70 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-800 hover:border-emerald-400/40 text-left transition-all group flex flex-col justify-between cursor-pointer"
+                  className="p-1.5 sm:p-2.5 rounded-lg sm:rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-950/70 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-800 hover:border-emerald-400/40 text-left transition-colors group flex flex-col justify-between cursor-pointer"
                 >
                   <div className="flex items-center justify-between w-full mb-1">
                     <span className="p-1 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 group-hover:scale-105 transition-transform">
                       <Bus className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
                     </span>
-                    <ArrowRight className="w-2.5 sm:w-3 h-2.5 sm:h-3 text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-300 group-hover:translate-x-0.5 transition-all" />
+                    <ArrowRight className="w-2.5 sm:w-3 h-2.5 sm:h-3 text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-300 group-hover:translate-x-0.5 transition-transform" />
                   </div>
                   <div>
                     <span className="text-[9.5px] sm:text-[11px] font-bold text-slate-900 dark:text-white block group-hover:text-emerald-700 dark:group-hover:text-emerald-200 transition-colors">
@@ -233,13 +233,13 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 <button
                   type="button"
                   onClick={onLoginClick}
-                  className="p-1.5 sm:p-2.5 rounded-lg sm:rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-950/70 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-800 hover:border-rose-400/40 text-left transition-all group flex flex-col justify-between cursor-pointer"
+                  className="p-1.5 sm:p-2.5 rounded-lg sm:rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-950/70 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-800 hover:border-rose-400/40 text-left transition-colors group flex flex-col justify-between cursor-pointer"
                 >
                   <div className="flex items-center justify-between w-full mb-1">
                     <span className="p-1 rounded-md bg-rose-500/10 text-rose-600 dark:text-rose-400 group-hover:scale-105 transition-transform">
                       <FileText className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
                     </span>
-                    <ArrowRight className="w-2.5 sm:w-3 h-2.5 sm:h-3 text-slate-400 group-hover:text-rose-600 dark:group-hover:text-rose-300 group-hover:translate-x-0.5 transition-all" />
+                    <ArrowRight className="w-2.5 sm:w-3 h-2.5 sm:h-3 text-slate-400 group-hover:text-rose-600 dark:group-hover:text-rose-300 group-hover:translate-x-0.5 transition-transform" />
                   </div>
                   <div>
                     <span className="text-[9.5px] sm:text-[11px] font-bold text-slate-900 dark:text-white block group-hover:text-rose-700 dark:group-hover:text-rose-200 transition-colors">
@@ -272,7 +272,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 
           {/* Right Column: Official Notice Board Widget */}
           <div className="lg:col-span-6 w-full">
-            <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-amber-400/20 rounded-2xl sm:rounded-3xl p-3.5 sm:p-6 shadow-xs dark:shadow-2xl backdrop-blur-xl transition-colors">
+            <div className="bg-white dark:bg-slate-900/95 border border-slate-200 dark:border-amber-400/20 rounded-2xl sm:rounded-3xl p-3.5 sm:p-6 shadow-xs dark:shadow-2xl transition-colors">
               <div className="flex items-center justify-between pb-2 sm:pb-3 border-b border-slate-100 dark:border-slate-800">
                 <div className="flex items-center gap-2">
                   <div className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />

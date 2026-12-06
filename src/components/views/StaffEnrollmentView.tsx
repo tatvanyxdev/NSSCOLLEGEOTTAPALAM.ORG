@@ -6,11 +6,6 @@ import { Modal, Badge } from '../common/UIComponents';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { Faculty, UserRole } from '../../types';
 import {
-  checkCredentialRules,
-  checkStaffUsernameRules,
-  checkStaffPasswordRules
-} from '../../utils/credentialValidation';
-import {
   UserCheck,
   Plus,
   Edit2,
@@ -22,13 +17,9 @@ import {
   ShieldCheck,
   Users,
   Search,
-  KeyRound,
   Download,
   CheckCircle2,
   AlertCircle,
-  Eye,
-  EyeOff,
-  Copy,
   GraduationCap,
   Briefcase,
   Layers,
@@ -80,7 +71,7 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
     assignFacultyToCourse
   } = useCollegeData();
 
-  const { activeRole, user, adminResetUserPassword } = useAuth();
+  const { activeRole, user } = useAuth();
   const isHOD = activeRole === 'HOD';
 
   const currentFaculty =
@@ -99,12 +90,12 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
     : undefined;
   const hodDepartment = departments.find(d => d.id === hodDeptId);
 
-  // Permissions: Super Admin and Principal have full access; HOD has scoped access to their department
-  const canAdd = can(activeRole, 'faculty', 'create') || ['SUPER_ADMIN', 'PRINCIPAL', 'HOD'].includes(activeRole);
-  const canEdit = can(activeRole, 'faculty', 'update') || ['SUPER_ADMIN', 'PRINCIPAL', 'HOD'].includes(activeRole);
-  const canDelete = ['SUPER_ADMIN', 'PRINCIPAL'].includes(activeRole);
-  const canAssign = can(activeRole, 'faculty', 'assign_course') || ['SUPER_ADMIN', 'HOD'].includes(activeRole);
-  const canManageRoles = can(activeRole, 'faculty', 'manage_roles') || ['SUPER_ADMIN', 'HOD'].includes(activeRole);
+  // Permissions: Strict RBAC — Super Admin and Principal manage staff details; HOD can view dept staff & assign courses only
+  const canAdd = can(activeRole, 'faculty', 'create');
+  const canEdit = can(activeRole, 'faculty', 'update');
+  const canDelete = can(activeRole, 'faculty', 'delete');
+  const canAssign = can(activeRole, 'faculty', 'assign_course');
+  const canManageRoles = can(activeRole, 'faculty', 'manage_roles');
   const isStudent = activeRole === 'STUDENT';
 
   // UI States
@@ -115,8 +106,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [deptFilter, setDeptFilter] = useState<string>(isHOD && hodDeptId ? hodDeptId : 'ALL');
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [showPassword, setShowPassword] = useState(false);
 
   if (activeRole !== 'SUPER_ADMIN' && activeRole !== 'PRINCIPAL' && activeRole !== 'HOD') {
     return (
@@ -156,8 +145,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
   const [designation, setDesignation] = useState('Assistant Professor');
   const [qualification, setQualification] = useState('M.Tech, Ph.D');
   const [roles, setRoles] = useState<UserRole[]>(['TEACHER']);
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
   const [status, setStatus] = useState<'ACTIVE' | 'ON_LEAVE' | 'RESIGNED' | 'RETIRED'>('ACTIVE');
   const [quickPresetRole, setQuickPresetRole] = useState<UserRole | null>(null);
 
@@ -184,7 +171,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
   const handleQuickPreset = (presetRole: UserRole) => {
     if (!canAdd) return;
     setEditingFac(null);
-    setShowPassword(false);
     setQuickPresetRole(presetRole);
 
     let defaultTitle = 'Assistant Professor';
@@ -212,8 +198,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
     setDesignation(defaultTitle);
     setQualification('');
     setRoles(defaultRoles);
-    setUsername('');
-    setPassword('');
     setStatus('ACTIVE');
     setIsAddOpen(true);
   };
@@ -221,7 +205,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
   const handleOpenAdd = () => {
     if (!canAdd) return;
     setEditingFac(null);
-    setShowPassword(false);
     setQuickPresetRole(null);
 
     setFullName('');
@@ -232,24 +215,13 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
     setDesignation('Assistant Professor');
     setQualification('');
     setRoles(['TEACHER']);
-    setUsername('');
-    setPassword('');
     setStatus('ACTIVE');
     setIsAddOpen(true);
-  };
-
-  const handleAutoFillSuggestedCredentials = () => {
-    const cleanPrefix = (employeeCode.trim() || email.split('@')[0] || fullName.trim().split(' ')[0] || 'staff').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const randNum = randomDigits(3);
-    setUsername(`${cleanPrefix || 'staff'}${randNum}`);
-    setPassword(generateSecureTempPassword());
-    setShowPassword(true);
   };
 
   const handleOpenEdit = (f: Faculty) => {
     if (!canEdit) return;
     setEditingFac(f);
-    setShowPassword(false);
     setQuickPresetRole(null);
     setFullName(f.fullName);
     setEmail(f.email);
@@ -259,8 +231,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
     setDesignation(f.designation);
     setQualification(f.qualification || '');
     setRoles(f.roles);
-    setUsername(f.username || f.email.split('@')[0]);
-    setPassword('');
     setStatus(f.status || 'ACTIVE');
     setIsAddOpen(true);
   };
@@ -296,13 +266,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
     }
   };
 
-  // Real-time Credential Validation using flexible Staff Rules (letters, numbers, dot, underscore; numbers optional)
-  const usernameCheck = checkStaffUsernameRules(username);
-  const passwordCheck = checkStaffPasswordRules(password);
-  const areCredentialsValid =
-    (!username.trim() || usernameCheck.isValid) &&
-    (!password.trim() || (passwordCheck.isValid && password.trim().length >= 6));
-
   const handleSaveStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     setStaffModalError(null);
@@ -312,43 +275,12 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
       return;
     }
 
-    // Auto-generate credentials if left empty
-    let finalUsername = username.trim().toLowerCase();
-    if (!finalUsername) {
-      const cleanPrefix = (employeeCode.trim() || email.split('@')[0] || fullName.trim().split(' ')[0] || 'staff').toLowerCase().replace(/[^a-z0-9]/g, '');
-      const randNum = randomDigits(3);
-      finalUsername = `${cleanPrefix || 'staff'}${randNum}`;
-    }
-
-    const enteredPassword = password.trim();
-    const generatedTempPass = !editingFac && !enteredPassword ? generateSecureTempPassword() : '';
-    const effectiveNewPassword = enteredPassword || generatedTempPass;
-
-    const usernameCheckResult = checkStaffUsernameRules(finalUsername);
-    if (!usernameCheckResult.isValid) {
-      setStaffModalError('Staff Portal Username must be at least 3 characters and contain only letters, numbers, dot, underscore, or hyphen.');
-      return;
-    }
-    if (effectiveNewPassword && effectiveNewPassword.length < 6) {
-      setStaffModalError('Staff Portal Password must be at least 6 characters long.');
-      return;
-    }
-
     const cleanEmail = email.trim().toLowerCase();
     const duplicateEmail = faculty.find(
       f => (!editingFac || f.id !== editingFac.id) && f.email?.toLowerCase() === cleanEmail
     );
     if (duplicateEmail) {
       setStaffModalError(`Email "${cleanEmail}" is already registered to ${duplicateEmail.fullName}. Duplicate staff email is not allowed.`);
-      return;
-    }
-
-    const cleanUsername = finalUsername;
-    const duplicateUsername = faculty.find(
-      f => (!editingFac || f.id !== editingFac.id) && f.username?.toLowerCase() === cleanUsername
-    );
-    if (duplicateUsername) {
-      setStaffModalError(`Username "${finalUsername}" is already assigned to ${duplicateUsername.fullName}. Please choose a unique username.`);
       return;
     }
 
@@ -385,24 +317,23 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
         departmentId: isHOD && hodDeptId ? hodDeptId : departmentId,
         designation,
         qualification: qualification.trim(),
-        username: finalUsername,
         status,
         roles: canManageRoles ? roles : editingFac.roles
       });
-
-      if (res.success && enteredPassword) {
-        const resetRes = await adminResetUserPassword('FACULTY', editingFac.id, enteredPassword, true);
-        if (!resetRes.success) {
-          setIsSavingStaff(false);
-          setStaffModalError(resetRes.error || 'Profile saved, but password reset failed.');
-          return;
-        }
-      }
     } else {
       if (!canAdd) {
         setIsSavingStaff(false);
         return;
       }
+      const cleanPrefix = (cleanEmpCode || cleanEmail.split('@')[0] || fullName.trim().split(' ')[0] || 'staff')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+      let internalUsername = `${cleanPrefix || 'staff'}${randomDigits(3)}`;
+      while (faculty.some(f => f.username?.toLowerCase() === internalUsername)) {
+        internalUsername = `${cleanPrefix || 'staff'}${randomDigits(4)}`;
+      }
+      const generatedTempPass = generateSecureTempPassword();
+
       res = await addFaculty({
         fullName: fullName.trim(),
         email: cleanEmail,
@@ -414,18 +345,16 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
         departmentId: isHOD && hodDeptId ? hodDeptId : departmentId,
         designation,
         qualification: qualification.trim(),
-        username: finalUsername,
-        password: effectiveNewPassword,
+        username: internalUsername,
+        password: generatedTempPass,
         status,
         roles: canManageRoles ? roles : ['TEACHER'],
         isActive: status === 'ACTIVE',
         profileImageUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'
       });
 
-      if (res.success && generatedTempPass) {
-        setSuccessMessage(
-          `Enrolled ${fullName.trim()} (${finalUsername}). One-time temporary password (shown once): ${generatedTempPass}`
-        );
+      if (res.success) {
+        setSuccessMessage(`Enrolled ${fullName.trim()} (${designation}) in the staff registry.`);
       }
     }
 
@@ -473,15 +402,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
     setIsAssignOpen(false);
   };
 
-  const handleCopyCredentials = (f: Faculty) => {
-    const u = f.username || f.email.split('@')[0];
-    navigator.clipboard.writeText(
-      `Portal Account for ${f.fullName}\nUsername: ${u}\nEmail: ${f.email}\nDesignation: ${f.designation}\nPassword: Protected (use Edit / Credentials Directory to reset)\nPortal URL: ${window.location.origin}`
-    );
-    setCopiedId(f.id);
-    setTimeout(() => setCopiedId(null), 2500);
-  };
-
   // Filtering
   const filteredFaculty = faculty.filter(f => {
     // If HOD, strictly isolate to their respective department only!
@@ -523,7 +443,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
       'Roles',
       'Email ID',
       'Mobile Number',
-      'Username',
       'Status'
     ];
     const rows = filteredFaculty.map(f => {
@@ -536,7 +455,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
         f.roles.join(', '),
         f.email,
         f.mobileNumber || f.phoneNumber || f.phone || '',
-        f.username || '',
         f.status || 'ACTIVE'
       ].map(sanitizeCsvCell);
     });
@@ -561,7 +479,7 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
         </div>
         <h3 className="text-lg font-bold text-slate-900">Restricted Administrative Registry</h3>
         <p className="text-xs text-slate-500 leading-relaxed">
-          The institutional staff directory, credentials, and onboarding records are restricted to the College Principal, System Administrators, and Head of Departments for their respective department.
+          The institutional staff directory and onboarding records are restricted to the College Principal, System Administrators, and Head of Departments for their respective department.
         </p>
       </div>
     );
@@ -856,7 +774,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
           {filteredFaculty.map(fac => {
             const dept = departments.find(d => d.id === fac.departmentId);
             const assignments = facultyAssignments.filter(fa => fa.facultyId === fac.id);
-            const userLogin = fac.username || fac.email.split('@')[0];
 
             return (
               <div
@@ -925,29 +842,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
                       <Mail className="w-3 h-3 text-slate-400 flex-shrink-0" />
                       <span className="truncate">{fac.email}</span>
                     </div>
-                  </div>
-
-                  {/* Portal Credentials Section */}
-                  <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-1.5">
-                      <KeyRound className="w-3.5 h-3.5 text-indigo-600" />
-                      <span className="text-[11px] text-slate-500">Username:</span>
-                      <span className="font-mono font-bold text-slate-900 text-[11px]">{userLogin}</span>
-                    </div>
-                    <button
-                      onClick={() => handleCopyCredentials(fac)}
-                      className="text-[11px] text-indigo-700 hover:text-indigo-900 font-bold flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 transition-all"
-                    >
-                      {copiedId === fac.id ? (
-                        <>
-                          <CheckCircle2 className="w-3 h-3 text-emerald-600" /> Copied
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" /> Credentials
-                        </>
-                      )}
-                    </button>
                   </div>
 
                   {/* Teaching Allocations (If applicable) */}
@@ -1036,14 +930,12 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
                   <th className="py-3 px-4">Department / Unit</th>
                   <th className="py-3 px-4">Assigned Roles</th>
                   <th className="py-3 px-4">Contact (Mobile & Email)</th>
-                  <th className="py-3 px-4">Portal Username</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
+                  {(canEdit || canDelete) && <th className="py-3 px-4 text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-medium">
                 {filteredFaculty.map(fac => {
                   const dept = departments.find(d => d.id === fac.departmentId);
-                  const userLogin = fac.username || fac.email.split('@')[0];
 
                   return (
                     <tr key={fac.id} className="hover:bg-slate-50/80 transition-all">
@@ -1070,18 +962,9 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
                         <div>{fac.mobileNumber || fac.phoneNumber || fac.phone || '-'}</div>
                         <div className="text-[11px] text-slate-400">{fac.email}</div>
                       </td>
-                      <td className="py-3 px-4 font-mono font-bold text-slate-800">
-                        {userLogin}
-                      </td>
+                      {(canEdit || canDelete) && (
                       <td className="py-3 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => handleCopyCredentials(fac)}
-                            className="p-1.5 rounded text-indigo-700 hover:bg-indigo-50"
-                            title="Copy credentials"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                          </button>
                           {canEdit && (
                             <button
                               onClick={() => handleOpenEdit(fac)}
@@ -1107,6 +990,7 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
                           )}
                         </div>
                       </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -1117,7 +1001,7 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
       )}
 
       {/* Staff Enrollment & Edit Modal */}
-      {canAdd && (
+      {(canAdd || canEdit) && (
         <Modal
           isOpen={isAddOpen}
           onClose={() => setIsAddOpen(false)}
@@ -1313,90 +1197,6 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
               </div>
             )}
 
-            {/* Portal Login Credentials */}
-            <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-slate-800">
-                  <KeyRound className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>Portal Login Credentials</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleAutoFillSuggestedCredentials}
-                  className="text-[11px] text-indigo-600 hover:text-indigo-800 font-semibold underline underline-offset-2"
-                >
-                  Generate Suggested
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Username */}
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Staff Portal Username
-                  </label>
-                  <input
-                    type="text"
-                    value={username}
-                    onChange={e => setUsername(e.target.value)}
-                    placeholder="Auto-generated if left blank"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white"
-                  />
-                  <div className="flex items-center gap-1 mt-1">
-                    {!username.trim() ? (
-                      <span className="text-[10px] text-slate-400">Auto-generated upon save if blank</span>
-                    ) : usernameCheck.isValid ? (
-                      <span className="text-[10px] text-emerald-600 flex items-center gap-1">
-                        <CheckCircle2 className="w-2.5 h-2.5" /> Valid username
-                      </span>
-                    ) : (
-                      <span className="text-[10px] text-amber-600 flex items-center gap-1">
-                        <AlertCircle className="w-2.5 h-2.5" /> Min 4 chars & 1 number
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Password */}
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    {editingFac ? 'Reset Portal Password (Optional)' : 'Staff Portal Password'}
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      value={password}
-                      onChange={e => setPassword(e.target.value)}
-                      placeholder={editingFac ? 'Leave blank to keep existing password' : 'Auto-generated if left blank (6+ chars)'}
-                      className="w-full px-3 py-2 pr-8 rounded-lg border border-slate-300 text-xs font-mono focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                    >
-                      {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-1 mt-1">
-                    {!password.trim() ? (
-                      <span className="text-[10px] text-slate-400">
-                        {editingFac ? 'Existing password kept unchanged' : 'Secure temp password auto-generated if blank'}
-                      </span>
-                    ) : passwordCheck.isValid && password.trim().length >= 6 ? (
-                      <span className="text-[10px] text-emerald-600 flex items-center gap-1">
-                        <CheckCircle2 className="w-2.5 h-2.5" /> Valid password (6+ chars)
-                      </span>
-                    ) : (
-                      <span className="text-[10px] text-amber-600 flex items-center gap-1">
-                        <AlertCircle className="w-2.5 h-2.5" /> Min 6 chars required
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-
             {staffModalError && (
               <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800 flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -1418,9 +1218,9 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={!areCredentialsValid || isSavingStaff}
+                disabled={isSavingStaff}
                 className={`px-5 py-2.5 rounded-xl text-xs font-bold text-white shadow-md transition-all flex items-center gap-2 ${
-                  areCredentialsValid && !isSavingStaff
+                  !isSavingStaff
                     ? 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-600/20'
                     : 'bg-slate-300 cursor-not-allowed'
                 }`}
@@ -1536,7 +1336,7 @@ export const StaffEnrollmentView: React.FC<StaffEnrollmentViewProps> = ({
               ({facultyToDelete?.designation})?
             </p>
             <p className="mt-2 text-rose-600 font-medium">
-              This action unbinds any department HOD assignments, clears course allocations, and removes credentials from the system.
+              This action unbinds any department HOD assignments, clears course allocations, and removes the staff record from the system.
             </p>
           </div>
         }

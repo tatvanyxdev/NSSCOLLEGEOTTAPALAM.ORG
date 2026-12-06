@@ -778,11 +778,11 @@ export const SpecialAttendanceView: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                <div className="px-3 py-2 rounded-xl bg-white/10 backdrop-blur-xs border border-white/10 text-center min-w-[90px]">
+                <div className="px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-center min-w-[90px]">
                   <div className="text-xl font-bold text-amber-300">{pendingPrincipalEvents.length}</div>
                   <div className="text-[10px] text-amber-200 font-semibold uppercase">Pending Action</div>
                 </div>
-                <div className="px-3 py-2 rounded-xl bg-white/10 backdrop-blur-xs border border-white/10 text-center min-w-[90px]">
+                <div className="px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-center min-w-[90px]">
                   <div className="text-xl font-bold text-emerald-300">
                     {scopedEvents.filter(e => e.status === 'APPROVED' || e.status === 'APPLIED').length}
                   </div>

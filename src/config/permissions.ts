@@ -90,7 +90,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Partial<Record<ResourceType, Act
   },
 
   HOD: {
-    faculty: ['read_department', 'create', 'update', 'assign_course'],
+    faculty: ['read_department', 'assign_course'],
     students: ['read_department', 'create', 'update', 'delete'],
     attendance: ['read_department', 'approve_correction', 'assign_substitute', 'mark_department'],
     special_attendance: ['read', 'create', 'update', 'read_department'],

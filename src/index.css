@@ -453,3 +453,19 @@ html.dark body {
   background-size: 200% auto;
   animation: shimmer 6s linear infinite;
 }
+
+/* Layout containment for below-the-fold sections */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-marquee,
+  .animate-float,
+  .animate-pulse-slow,
+  .animate-shimmer {
+    animation: none !important;
+  }
+}
+

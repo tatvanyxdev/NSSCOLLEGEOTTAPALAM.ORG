@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { motion, AnimatePresence, useScroll, useSpring } from 'motion/react';
 import { CollegeLogo } from '../common/CollegeLogo';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
-import { RoleLoginModal } from '../auth/RoleLoginModal';
+const RoleLoginModal = lazy(() =>
+  import('../auth/RoleLoginModal').then(m => ({ default: m.RoleLoginModal }))
+);
 import { CursorParallaxProvider } from './SmoothCursorFollower';
 import { HeroSection } from './HeroSection';
 import { CampusPhotoSection } from './CampusPhotoSection';
@@ -204,7 +206,7 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
       </div>
 
       {/* 2. Main Sticky Header */}
-      <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-xs">
+      <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-950/95 border-b border-slate-200 dark:border-slate-800 shadow-xs">
         <div className="max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8 h-15 sm:h-20 flex items-center justify-between">
           <div className="flex items-center gap-1 sm:gap-3 min-w-0 flex-1 sm:flex-initial">
             {/* Mobile Hamburger Menu Toggle */}
@@ -259,7 +261,7 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
 
             <button
               onClick={handleOpenLogin}
-              className="px-2 sm:px-4 py-1.5 sm:py-2 bg-gradient-to-r from-rose-900 via-rose-950 to-slate-950 text-white rounded-xl text-[11px] sm:text-sm font-bold shadow-md hover:shadow-lg hover:from-rose-800 hover:to-slate-900 transition-all flex items-center gap-1 sm:gap-2 border border-amber-500/20 active:scale-95 min-h-[36px] sm:min-h-[42px] shrink-0 cursor-pointer"
+              className="px-2 sm:px-4 py-1.5 sm:py-2 bg-gradient-to-r from-rose-900 via-rose-950 to-slate-950 text-white rounded-xl text-[11px] sm:text-sm font-bold shadow-md hover:shadow-lg hover:from-rose-800 hover:to-slate-900 transition-colors flex items-center gap-1 sm:gap-2 border border-amber-500/20 active:scale-95 min-h-[36px] sm:min-h-[42px] shrink-0 cursor-pointer"
             >
               <span className="hidden xs:inline">LOGIN TO PORTAL</span>
               <span className="xs:hidden">LOGIN</span>
@@ -380,10 +382,11 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
             {/* Academic Excellence & Institutional Distinction Showcase */}
             <motion.div
               id="academic-excellence"
-              initial={{ opacity: 0, y: 35 }}
+              className="cv-auto"
+              initial={{ opacity: 0, y: 24 }}
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.08 }}
-              transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
             >
               <AcademicExcellenceShowcase
                 onLoginClick={handleOpenLogin}
@@ -393,10 +396,11 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
 
             {/* Existing College Photo Carousel (Relocated: preserved as like that only) */}
             <motion.div
-              initial={{ opacity: 0, y: 35 }}
+              className="cv-auto"
+              initial={{ opacity: 0, y: 24 }}
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.08 }}
-              transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
             >
               <CampusPhotoSection
                 onLoginClick={handleOpenLogin}
@@ -405,30 +409,33 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
 
             {/* Principal's Message with Official Photo */}
             <motion.div
-              initial={{ opacity: 0, y: 35 }}
+              className="cv-auto"
+              initial={{ opacity: 0, y: 24 }}
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.08 }}
-              transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
             >
               <PrincipalSection />
             </motion.div>
 
             {/* Official Statutory Ethics, Safety & Regulatory Governance Charter */}
             <motion.div
-              initial={{ opacity: 0, y: 35 }}
+              className="cv-auto"
+              initial={{ opacity: 0, y: 24 }}
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.08 }}
-              transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
             >
               <StatutoryEthicsCharter />
             </motion.div>
 
             {/* Quick Access Navigation */}
             <motion.div
-              initial={{ opacity: 0, y: 35 }}
+              className="cv-auto"
+              initial={{ opacity: 0, y: 24 }}
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.08 }}
-              transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
             >
               <QuickAccess
                 onLoginClick={handleOpenLogin}
@@ -438,10 +445,11 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
 
             {/* Latest Announcements & Notice Preview */}
             <motion.div
-              initial={{ opacity: 0, y: 35 }}
+              className="cv-auto"
+              initial={{ opacity: 0, y: 24 }}
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.08 }}
-              transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
             >
               <AnnouncementsPreview
                 onLoginClick={handleOpenLogin}
@@ -451,10 +459,11 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
 
             {/* Compact Collapsible Student FAQ Section */}
             <motion.div
-              initial={{ opacity: 0, y: 35 }}
+              className="cv-auto"
+              initial={{ opacity: 0, y: 24 }}
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.08 }}
-              transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
             >
               <StudentFAQSection
                 onLoginClick={handleOpenLogin}
@@ -699,14 +708,18 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
       </footer>
 
       {/* Role Login Modal (Unbroken ERP Access) */}
-      <RoleLoginModal
-        isOpen={isLoginModalOpen}
-        onClose={() => setIsLoginModalOpen(false)}
-      />
+      {isLoginModalOpen && (
+        <Suspense fallback={null}>
+          <RoleLoginModal
+            isOpen={isLoginModalOpen}
+            onClose={() => setIsLoginModalOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Global Campus Photo Lightbox Modal */}
       {isPhotoLightboxOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-2 sm:p-6 animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 bg-slate-950/95 flex items-center justify-center p-2 sm:p-6 animate-in fade-in duration-200">
           <div className="relative max-w-6xl w-full flex flex-col items-center">
             <div className="w-full flex items-center justify-between pb-3 text-white px-2">
               <div className="flex items-center gap-2">
@@ -752,7 +765,7 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.8, y: 15 }}
             onClick={scrollToTop}
-            className="fixed bottom-6 right-6 z-40 p-3.5 rounded-full bg-slate-900/90 text-amber-300 border border-amber-400/40 shadow-2xl backdrop-blur-md hover:bg-slate-800 hover:text-white transition-all cursor-pointer group hover:scale-110 active:scale-95"
+            className="fixed bottom-6 right-6 z-40 p-3.5 rounded-full bg-slate-900/95 text-amber-300 border border-amber-400/40 shadow-2xl hover:bg-slate-800 hover:text-white transition-transform cursor-pointer group hover:scale-110 active:scale-95"
             aria-label="Back to Top"
             title="Back to Top"
           >

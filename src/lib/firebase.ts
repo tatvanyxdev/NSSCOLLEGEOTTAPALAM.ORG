@@ -13,13 +13,13 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
-// Force long-polling to prevent 10s WebChannel stalls behind proxies, iframes, and mobile/campus networks
+// Auto-detect long-polling only when needed behind buffering proxies; avoid forcing legacy XHR long-polling which can stall 10s
 let dbInstance: Firestore;
 try {
   dbInstance = initializeFirestore(
     app,
     {
-      experimentalForceLongPolling: true,
+      experimentalAutoDetectLongPolling: true,
       ignoreUndefinedProperties: true
     },
     firebaseConfig.firestoreDatabaseId
@@ -189,20 +189,42 @@ export function markFirestoreTemporarilyOffline(durationMs: number = 5 * 60 * 10
   disableNetwork(db).catch(() => {});
 }
 
-// Test connection on startup
+// Test connection on startup with a 7s guard so stalled streams disable cleanly before SDK's 10s error log
+const CONNECTIVITY_TIMEOUT_MS = 7000;
+const TIMEOUT_SENTINEL = Symbol('firestore_connectivity_timeout');
+
 async function testConnection() {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     markFirestoreTemporarilyOffline(60 * 1000);
     return;
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    const result = await Promise.race([
+      getDocFromServer(doc(db, 'test', 'connection')),
+      new Promise<typeof TIMEOUT_SENTINEL>((resolve) => {
+        timer = setTimeout(() => resolve(TIMEOUT_SENTINEL), CONNECTIVITY_TIMEOUT_MS);
+      })
+    ]);
+    if (result === TIMEOUT_SENTINEL) {
+      markFirestoreTemporarilyOffline();
+      return;
+    }
     firestoreOfflineUntil = 0;
   } catch (error) {
     if (isQuotaExhaustedError(error)) {
       markFirestoreQuotaBlocked(error);
     } else if (isConnectivityError(error)) {
       markFirestoreTemporarilyOffline();
+    } else if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    } else {
+      // Server responded (e.g. permission-denied on test/connection), confirming backend reachability
+      firestoreOfflineUntil = 0;
+    }
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
     }
   }
 }
@@ -215,6 +237,8 @@ if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     firestoreOfflineUntil = 0;
     hasLoggedOfflineNotice = false;
-    enableNetwork(db).catch(() => {});
+    enableNetwork(db)
+      .then(() => testConnection())
+      .catch(() => {});
   });
 }

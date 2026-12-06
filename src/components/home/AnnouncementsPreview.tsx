@@ -72,7 +72,7 @@ export const AnnouncementsPreview: React.FC<AnnouncementsPreviewProps> = ({
               return (
                 <div
                   key={item.id}
-                  className="p-5 rounded-2xl bg-slate-50/70 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 shadow-2xs hover:shadow-md hover:bg-white dark:hover:bg-slate-850 hover:border-rose-300 dark:hover:border-rose-500/40 transition-all flex flex-col justify-between group"
+                  className="p-5 rounded-2xl bg-slate-50/70 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 shadow-2xs hover:shadow-md hover:bg-white dark:hover:bg-slate-850 hover:border-rose-300 dark:hover:border-rose-500/40 transition-[background-color,border-color,box-shadow] flex flex-col justify-between group"
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-3">
@@ -115,7 +115,7 @@ export const AnnouncementsPreview: React.FC<AnnouncementsPreviewProps> = ({
 
       {/* Read Announcement Detail Modal */}
       {selectedAnnouncement && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
           <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-200 text-slate-900 dark:text-white">
             <div className="flex items-start justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <div>

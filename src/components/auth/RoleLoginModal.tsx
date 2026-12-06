@@ -21,7 +21,10 @@ import {
   ArrowRight,
   ShieldCheck,
   RefreshCw,
-  Sparkles
+  Sparkles,
+  KeyRound,
+  Clock,
+  ArrowLeft
 } from 'lucide-react';
 
 interface RoleLoginModalProps {
@@ -66,6 +69,8 @@ export const RoleLoginModal: React.FC<RoleLoginModalProps> = ({
     linkGoogleAccountToStaff,
     getBootstrapStatus,
     claimInitialAdmin,
+    requestEmailOtpLogin,
+    verifyEmailOtpLogin,
     isLoading: isAuthLoading
   } = useAuth();
   const { students, faculty } = useCollegeData();
@@ -110,11 +115,43 @@ export const RoleLoginModal: React.FC<RoleLoginModalProps> = ({
   const [linkError, setLinkError] = useState<string | null>(null);
   const [linkSuccessMessage, setLinkSuccessMessage] = useState<string | null>(null);
 
+  // Email OTP Forgot Password states
+  const [isOtpForgotOpen, setIsOtpForgotOpen] = useState(false);
+  const [otpStep, setOtpStep] = useState<'request' | 'verify'>('request');
+  const [otpEmail, setOtpEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpUserType, setOtpUserType] = useState<'STUDENT' | 'FACULTY' | 'ADMIN' | null>(null);
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [otpInfo, setOtpInfo] = useState<string | null>(null);
+  const [otpResendCooldown, setOtpResendCooldown] = useState(0);
+  const [otpExpirySeconds, setOtpExpirySeconds] = useState(0);
+  const [wantPasswordReset, setWantPasswordReset] = useState(false);
+  const [otpNewPassword, setOtpNewPassword] = useState('');
+  const [otpConfirmPassword, setOtpConfirmPassword] = useState('');
+  const [showOtpNewPassword, setShowOtpNewPassword] = useState(false);
+
   // Loading & Helper Dialog states
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isFirstTimeSheetOpen, setIsFirstTimeSheetOpen] = useState(false);
   const [isOfficeHelpOpen, setIsOfficeHelpOpen] = useState(false);
   const [isCapsLockOn, setIsCapsLockOn] = useState(false);
+
+  // OTP countdown timers (resend cooldown + 10-minute OTP validity window)
+  useEffect(() => {
+    if (otpResendCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setOtpResendCooldown(prev => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [otpResendCooldown]);
+
+  useEffect(() => {
+    if (otpStep !== 'verify' || otpExpirySeconds <= 0) return;
+    const timer = setInterval(() => {
+      setOtpExpirySeconds(prev => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [otpStep, otpExpirySeconds]);
 
   // Close modal on Escape key
   useEffect(() => {
@@ -125,6 +162,9 @@ export const RoleLoginModal: React.FC<RoleLoginModalProps> = ({
           setIsFirstTimeSheetOpen(false);
         } else if (isOfficeHelpOpen) {
           setIsOfficeHelpOpen(false);
+        } else if (isOtpForgotOpen) {
+          setIsOtpForgotOpen(false);
+          setOtpError(null);
         } else {
           onClose();
         }
@@ -132,7 +172,7 @@ export const RoleLoginModal: React.FC<RoleLoginModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isFirstTimeSheetOpen, isOfficeHelpOpen, onClose]);
+  }, [isOpen, isFirstTimeSheetOpen, isOfficeHelpOpen, isOtpForgotOpen, onClose]);
 
   // Reset errors & inspect server bootstrap status when modal opens
   useEffect(() => {
@@ -143,6 +183,14 @@ export const RoleLoginModal: React.FC<RoleLoginModalProps> = ({
       setLinkError(null);
       setBootstrapError(null);
       setLinkSuccessMessage(null);
+      setIsOtpForgotOpen(false);
+      setOtpStep('request');
+      setOtpCode('');
+      setOtpError(null);
+      setOtpInfo(null);
+      setWantPasswordReset(false);
+      setOtpNewPassword('');
+      setOtpConfirmPassword('');
       getBootstrapStatus().then(status => {
         setAdminClaimed(status.adminClaimed);
         if (!status.adminClaimed && initialRole === 'SUPER_ADMIN') {
@@ -363,6 +411,121 @@ export const RoleLoginModal: React.FC<RoleLoginModalProps> = ({
       onClose();
     } catch (err: any) {
       setStaffError(err.message || 'Login failed. Please try again.');
+      setIsSubmitting(false);
+    }
+  };
+
+  // Open Forgot Password Email OTP flow
+  const openOtpForgotFlow = (fromTab: 'student' | 'staff') => {
+    setActiveTab(fromTab);
+    setStudentError(null);
+    setStaffError(null);
+    setGoogleError(null);
+    setOtpError(null);
+    setOtpInfo(null);
+    setOtpStep('request');
+    setOtpCode('');
+    setOtpUserType(null);
+    setWantPasswordReset(false);
+    setOtpNewPassword('');
+    setOtpConfirmPassword('');
+    const prefill = fromTab === 'staff' && staffId.includes('@') ? staffId.trim() : '';
+    if (prefill) setOtpEmail(prefill);
+    setIsOtpForgotOpen(true);
+  };
+
+  const formatCountdown = (totalSeconds: number) => {
+    const mins = Math.floor(Math.max(0, totalSeconds) / 60);
+    const secs = Math.max(0, totalSeconds) % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
+  const handleRequestEmailOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleanEmail = otpEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setOtpError('Enter your registered institutional email address.');
+      return;
+    }
+    if (otpResendCooldown > 0) {
+      setOtpError(`Please wait ${otpResendCooldown} seconds before requesting another OTP.`);
+      return;
+    }
+
+    setIsSubmitting(true);
+    setOtpError(null);
+    setOtpInfo(null);
+    try {
+      const portalMode = activeTab === 'student' ? 'STUDENT' : 'STAFF';
+      const res = await requestEmailOtpLogin(cleanEmail, portalMode);
+      if (!res.success) {
+        if (typeof res.retryAfterSeconds === 'number' && res.retryAfterSeconds > 0 && res.retryAfterSeconds <= 120) {
+          setOtpResendCooldown(res.retryAfterSeconds);
+        }
+        setOtpError(res.error || 'Could not send 6-digit OTP to this email.');
+        setIsSubmitting(false);
+        return;
+      }
+
+      setOtpEmail(cleanEmail);
+      setOtpUserType(res.userType || null);
+      setOtpCode('');
+      setOtpStep('verify');
+      setOtpResendCooldown(res.cooldownSeconds || 60);
+      setOtpExpirySeconds(600); // 10-minute verification window display
+      setOtpInfo(`A 6-digit verification code has been sent to ${cleanEmail}.`);
+      setIsSubmitting(false);
+    } catch (err: any) {
+      setOtpError(err?.message || 'Failed to request OTP. Please try again.');
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleVerifyEmailOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanOtp = otpCode.replace(/\D/g, '');
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setOtpError('Please enter the 6-digit numeric OTP from your email.');
+      return;
+    }
+    if (otpExpirySeconds <= 0) {
+      setOtpError('This OTP has expired. Please click "Resend OTP" to receive a fresh 6-digit code.');
+      return;
+    }
+
+    let passwordToSet: string | undefined;
+    if (wantPasswordReset) {
+      const trimmedNew = otpNewPassword.trim();
+      if (trimmedNew.length < 4) {
+        setOtpError('New password must be at least 4 characters long.');
+        return;
+      }
+      if (otpUserType === 'STUDENT' && !/\d/.test(trimmedNew)) {
+        setOtpError('Student password must contain at least one number (0-9).');
+        return;
+      }
+      if (trimmedNew !== otpConfirmPassword.trim()) {
+        setOtpError('New password and confirmation password do not match.');
+        return;
+      }
+      passwordToSet = trimmedNew;
+    }
+
+    setIsSubmitting(true);
+    setOtpError(null);
+    try {
+      const res = await verifyEmailOtpLogin(otpEmail, cleanOtp, passwordToSet);
+      if (!res.success) {
+        setOtpError(res.error || 'OTP verification failed. Please check the code and try again.');
+        setIsSubmitting(false);
+        return;
+      }
+      setIsSubmitting(false);
+      setIsOtpForgotOpen(false);
+      if (onSuccess) onSuccess();
+      onClose();
+    } catch (err: any) {
+      setOtpError(err?.message || 'Verification failed. Please try again.');
       setIsSubmitting(false);
     }
   };
@@ -643,6 +806,277 @@ export const RoleLoginModal: React.FC<RoleLoginModalProps> = ({
                 </button>
               </div>
             </div>
+          ) : isOtpForgotOpen ? (
+            /* ================================================================= */
+            /* CASE B1: FORGOT PASSWORD — 6-DIGIT SUPABASE EMAIL OTP LOGIN */
+            /* ================================================================= */
+            <div className="space-y-4 animate-in fade-in duration-200">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900 flex items-center justify-center shrink-0">
+                    <KeyRound className="w-4 h-4 text-rose-900 dark:text-amber-300" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                      Forgot Password • Email OTP
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Verify your registered campus email with a 6-digit code
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOtpForgotOpen(false);
+                    setOtpError(null);
+                  }}
+                  disabled={isBusy}
+                  className="text-xs font-semibold text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white inline-flex items-center gap-1 py-1.5 px-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back</span>
+                </button>
+              </div>
+
+              {otpError && (
+                <div
+                  role="alert"
+                  className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-200 rounded-xl text-xs flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                  <span className="font-medium leading-relaxed">{otpError}</span>
+                </div>
+              )}
+
+              {otpInfo && !otpError && (
+                <div
+                  role="status"
+                  className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200 rounded-xl text-xs flex items-start gap-2"
+                >
+                  <Check className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
+                  <span className="font-medium leading-relaxed">{otpInfo}</span>
+                </div>
+              )}
+
+              {otpStep === 'request' ? (
+                <form onSubmit={handleRequestEmailOtp} className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Registered College Email Address
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="email"
+                        required
+                        value={otpEmail}
+                        onChange={e => {
+                          setOtpEmail(e.target.value);
+                          if (otpError) setOtpError(null);
+                        }}
+                        placeholder="Enter your registered student or staff email"
+                        autoCapitalize="none"
+                        autoComplete="email"
+                        spellCheck={false}
+                        disabled={isBusy}
+                        className="w-full h-12 pl-10 pr-3 rounded-xl border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-950 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-950 transition-colors"
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
+                      Only active Students and Faculty registered in NSS College records can receive an OTP. We will automatically detect your role and open your dashboard.
+                    </p>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isBusy || otpResendCooldown > 0}
+                    className="w-full h-12 bg-rose-950 hover:bg-rose-900 text-white font-bold text-sm rounded-xl shadow-md shadow-rose-950/20 active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin text-white" />
+                        <span>Sending 6-Digit OTP...</span>
+                      </>
+                    ) : otpResendCooldown > 0 ? (
+                      <span>Wait {otpResendCooldown}s before requesting</span>
+                    ) : (
+                      <>
+                        <Mail className="w-4 h-4" />
+                        <span>Send 6-Digit Email OTP</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleVerifyEmailOtp} className="space-y-3.5">
+                  <div className="p-2.5 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Clock className="w-3.5 h-3.5 text-rose-900 dark:text-amber-300 shrink-0" />
+                      <span className="text-slate-600 dark:text-slate-300 font-medium">
+                        {otpExpirySeconds > 0 ? (
+                          <>Expires in <strong className="font-mono text-slate-900 dark:text-white">{formatCountdown(otpExpirySeconds)}</strong></>
+                        ) : (
+                          <span className="text-rose-600 font-bold">OTP Expired</span>
+                        )}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOtpStep('request');
+                        setOtpCode('');
+                        setOtpError(null);
+                        setOtpInfo(null);
+                      }}
+                      disabled={isBusy}
+                      className="text-rose-900 dark:text-amber-300 font-semibold hover:underline shrink-0 cursor-pointer"
+                    >
+                      Change email
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      6-Digit Email Verification Code
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      required
+                      value={otpCode}
+                      onChange={e => {
+                        const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 6);
+                        setOtpCode(digitsOnly);
+                        if (otpError) setOtpError(null);
+                      }}
+                      placeholder="••••••"
+                      disabled={isBusy}
+                      className="w-full h-13 px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-center text-2xl font-mono font-bold tracking-[0.45em] text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-950 placeholder:text-slate-300 dark:placeholder:text-slate-700 focus:outline-none focus:ring-2 focus:ring-rose-950 transition-colors"
+                    />
+                  </div>
+
+                  {/* Optional New Password Reset Toggle */}
+                  <div className="pt-0.5">
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={wantPasswordReset}
+                        onChange={e => {
+                          setWantPasswordReset(e.target.checked);
+                          if (!e.target.checked) {
+                            setOtpNewPassword('');
+                            setOtpConfirmPassword('');
+                          }
+                          if (otpError) setOtpError(null);
+                        }}
+                        disabled={isBusy}
+                        className="w-4 h-4 rounded border-slate-300 text-rose-950 focus:ring-rose-950"
+                      />
+                      <span>Also set a new portal password (optional)</span>
+                    </label>
+                  </div>
+
+                  {wantPasswordReset && (
+                    <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          New Password {otpUserType === 'STUDENT' ? '(min 4 chars, include a number)' : '(min 4 chars)'}
+                        </label>
+                        <div className="relative">
+                          <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type={showOtpNewPassword ? 'text' : 'password'}
+                            required={wantPasswordReset}
+                            value={otpNewPassword}
+                            onChange={e => {
+                              setOtpNewPassword(e.target.value);
+                              if (otpError) setOtpError(null);
+                            }}
+                            placeholder="Enter new password"
+                            autoComplete="new-password"
+                            disabled={isBusy}
+                            className="w-full h-10 pl-9 pr-10 rounded-lg border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowOtpNewPassword(!showOtpNewPassword)}
+                            className="absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 p-1.5 rounded-md"
+                            aria-label={showOtpNewPassword ? 'Hide password' : 'Show password'}
+                          >
+                            {showOtpNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Confirm New Password
+                        </label>
+                        <div className="relative">
+                          <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type={showOtpNewPassword ? 'text' : 'password'}
+                            required={wantPasswordReset}
+                            value={otpConfirmPassword}
+                            onChange={e => {
+                              setOtpConfirmPassword(e.target.value);
+                              if (otpError) setOtpError(null);
+                            }}
+                            placeholder="Re-enter new password"
+                            autoComplete="new-password"
+                            disabled={isBusy}
+                            className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isBusy || otpCode.length !== 6 || otpExpirySeconds <= 0}
+                    className="w-full h-12 bg-rose-950 hover:bg-rose-900 text-white font-bold text-sm rounded-xl shadow-md shadow-rose-950/20 active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin text-white" />
+                        <span>Verifying OTP...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>{wantPasswordReset ? 'Verify OTP, Save Password & Sign In' : 'Verify OTP & Sign In'}</span>
+                      </>
+                    )}
+                  </button>
+
+                  <div className="flex items-center justify-between pt-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => void handleRequestEmailOtp()}
+                      disabled={isBusy || otpResendCooldown > 0}
+                      className="text-rose-900 dark:text-amber-300 font-semibold hover:underline disabled:text-slate-400 disabled:no-underline inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>
+                        {otpResendCooldown > 0
+                          ? `Resend OTP in ${otpResendCooldown}s`
+                          : 'Resend 6-digit OTP'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsOfficeHelpOpen(true)}
+                      className="text-slate-500 dark:text-slate-400 hover:underline cursor-pointer"
+                    >
+                      Need help?
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
           ) : (
             /* ================================================================= */
             /* CASE B: FIRST-RUN ADMIN SETUP OR PRIMARY SIGN-IN VIEW */
@@ -898,8 +1332,8 @@ export const RoleLoginModal: React.FC<RoleLoginModalProps> = ({
                       </label>
                       <button
                         type="button"
-                        onClick={() => setIsOfficeHelpOpen(true)}
-                        className="text-xs text-rose-900 dark:text-amber-300 hover:text-rose-950 font-semibold hover:underline"
+                        onClick={() => openOtpForgotFlow('student')}
+                        className="text-xs text-rose-900 dark:text-amber-300 hover:text-rose-950 font-semibold hover:underline cursor-pointer"
                       >
                         Forgot password?
                       </button>
@@ -1004,8 +1438,8 @@ export const RoleLoginModal: React.FC<RoleLoginModalProps> = ({
                       </label>
                       <button
                         type="button"
-                        onClick={() => setIsOfficeHelpOpen(true)}
-                        className="text-xs text-rose-900 dark:text-amber-300 hover:text-rose-950 font-semibold hover:underline"
+                        onClick={() => openOtpForgotFlow('staff')}
+                        className="text-xs text-rose-900 dark:text-amber-300 hover:text-rose-950 font-semibold hover:underline cursor-pointer"
                       >
                         Forgot password?
                       </button>

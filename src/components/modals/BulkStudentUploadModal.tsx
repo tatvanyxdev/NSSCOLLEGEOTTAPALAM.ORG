@@ -1,6 +1,7 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Department, Student, UserRole } from '../../types';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
+import { PaginationBar } from '../common/PaginationBar';
 import {
   ParsedStudentRow,
   parseStudentExcelFile,
@@ -39,7 +40,7 @@ export const BulkStudentUploadModal: React.FC<BulkStudentUploadModalProps> = ({
   hodDeptId,
   onSuccess
 }) => {
-  const { addStudent, programmes } = useCollegeData();
+  const { addStudent, programmes, students } = useCollegeData();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isHOD = activeRole === 'HOD';
@@ -56,6 +57,9 @@ export const BulkStudentUploadModal: React.FC<BulkStudentUploadModalProps> = ({
   const [parseError, setParseError] = useState<string | null>(null);
   const [parsedRows, setParsedRows] = useState<ParsedStudentRow[]>([]);
   const [filterView, setFilterView] = useState<'ALL' | 'VALID' | 'ERRORS'>('ALL');
+  const PREVIEW_PAGE_SIZE = 50;
+  const [previewPage, setPreviewPage] = useState(1);
+  const [showAllPreview, setShowAllPreview] = useState(false);
 
   // Import Execution State
   const [isImporting, setIsImporting] = useState(false);
@@ -68,6 +72,25 @@ export const BulkStudentUploadModal: React.FC<BulkStudentUploadModalProps> = ({
     failed: number;
     errors: string[];
   } | null>(null);
+
+  const validRowsCount = useMemo(() => parsedRows.filter(r => r.isValid).length, [parsedRows]);
+  const invalidRowsCount = useMemo(() => parsedRows.filter(r => !r.isValid).length, [parsedRows]);
+
+  const displayRows = useMemo(() => {
+    if (filterView === 'VALID') return parsedRows.filter(r => r.isValid);
+    if (filterView === 'ERRORS') return parsedRows.filter(r => !r.isValid);
+    return parsedRows;
+  }, [parsedRows, filterView]);
+
+  useEffect(() => {
+    setPreviewPage(1);
+  }, [filterView, parsedRows.length]);
+
+  const paginatedPreviewRows = useMemo(() => {
+    if (showAllPreview) return displayRows;
+    const start = (previewPage - 1) * PREVIEW_PAGE_SIZE;
+    return displayRows.slice(start, start + PREVIEW_PAGE_SIZE);
+  }, [displayRows, previewPage, showAllPreview]);
 
   if (!isOpen) return null;
 
@@ -91,8 +114,8 @@ export const BulkStudentUploadModal: React.FC<BulkStudentUploadModalProps> = ({
     setParseError(null);
     setImportResults(null);
     try {
-      const defaultDept = isHOD ? hodDeptId : selectedDeptId;
-      const result = await parseStudentExcelFile(uploadedFile, departments, defaultDept);
+      const defaultDept = isHOD ? hodDeptId : (selectedDeptId || departments[0]?.id);
+      const result = await parseStudentExcelFile(uploadedFile, departments, defaultDept, undefined, students);
       setParsedRows(result.rows);
     } catch (err: any) {
       setParseError(`Error reading file: ${err?.message || 'Could not parse Excel spreadsheet'}`);
@@ -147,7 +170,7 @@ export const BulkStudentUploadModal: React.FC<BulkStudentUploadModalProps> = ({
 
     for (let i = 0; i < validRows.length; i++) {
       const row = validRows[i];
-      const targetDeptId = isHOD && hodDeptId ? hodDeptId : row.matchedDepartmentId || selectedDeptId;
+      const targetDeptId = isHOD && hodDeptId ? hodDeptId : row.matchedDepartmentId || selectedDeptId || departments[0]?.id;
       const { yearOfStudy, currentSemester } = resolveRowYearAndSemester(row);
 
       try {
@@ -204,17 +227,8 @@ export const BulkStudentUploadModal: React.FC<BulkStudentUploadModalProps> = ({
     }
   };
 
-  const validRowsCount = parsedRows.filter(r => r.isValid).length;
-  const invalidRowsCount = parsedRows.filter(r => !r.isValid).length;
-
-  const displayRows = parsedRows.filter(r => {
-    if (filterView === 'VALID') return r.isValid;
-    if (filterView === 'ERRORS') return !r.isValid;
-    return true;
-  });
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-900/60 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-900/75 overflow-y-auto animate-in fade-in duration-150">
       <div className="bg-white rounded-2xl max-w-4xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
@@ -470,7 +484,7 @@ export const BulkStudentUploadModal: React.FC<BulkStudentUploadModalProps> = ({
                         </td>
                       </tr>
                     ) : (
-                      displayRows.map(r => {
+                      paginatedPreviewRows.map(r => {
                         const resolved = resolveRowYearAndSemester(r);
                         return (
                         <tr
@@ -502,9 +516,9 @@ export const BulkStudentUploadModal: React.FC<BulkStudentUploadModalProps> = ({
                             ) : (
                               <span
                                 title={r.errors.join('; ')}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 cursor-help"
+                                className="inline-flex items-start gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 text-left max-w-[260px] leading-snug"
                               >
-                                <AlertTriangle className="w-3 h-3" /> {r.errors[0]}
+                                <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" /> <span>{r.errors[0]}</span>
                               </span>
                             )}
                           </td>
@@ -514,6 +528,15 @@ export const BulkStudentUploadModal: React.FC<BulkStudentUploadModalProps> = ({
                     )}
                   </tbody>
                 </table>
+                <PaginationBar
+                  totalItems={displayRows.length}
+                  page={previewPage}
+                  pageSize={PREVIEW_PAGE_SIZE}
+                  showAll={showAllPreview}
+                  onPageChange={setPreviewPage}
+                  onToggleShowAll={() => setShowAllPreview(prev => !prev)}
+                  itemLabel="rows"
+                />
               </div>
 
               {/* Import Progress Bar */}

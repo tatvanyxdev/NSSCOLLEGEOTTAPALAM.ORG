@@ -167,11 +167,11 @@ export const CollegeIntroVideo: React.FC<CollegeIntroVideoProps> = ({ className 
             {/* Quiet Institutional Overlay on Banner (No User Controls) */}
             <div className="absolute inset-0 flex flex-col justify-between p-3 sm:p-8 z-10 text-left pointer-events-none">
               <div className="flex items-center justify-between">
-                <span className="inline-flex items-center px-2 sm:px-3 py-0.5 sm:py-1.5 rounded-full bg-slate-950/80 border border-amber-400/40 text-amber-300 text-[8.5px] xs:text-[9.5px] sm:text-xs font-mono font-bold backdrop-blur-md shadow-lg">
+                <span className="inline-flex items-center px-2 sm:px-3 py-0.5 sm:py-1.5 rounded-full bg-slate-950/90 border border-amber-400/40 text-amber-300 text-[8.5px] xs:text-[9.5px] sm:text-xs font-mono font-bold shadow-lg">
                   N.S.S. COLLEGE OTTAPALAM
                 </span>
 
-                <span className="hidden sm:inline-flex items-center px-3 py-1.5 rounded-full bg-slate-950/80 border border-slate-700 text-slate-300 text-xs font-mono backdrop-blur-md">
+                <span className="hidden sm:inline-flex items-center px-3 py-1.5 rounded-full bg-slate-950/90 border border-slate-700 text-slate-300 text-xs font-mono">
                   EST. 1961 • PALAPPURAM, KERALA
                 </span>
               </div>

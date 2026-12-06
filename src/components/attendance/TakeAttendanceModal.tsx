@@ -10,7 +10,8 @@ import {
   Ban,
   Save,
   Lock,
-  Search
+  Search,
+  WifiOff
 } from 'lucide-react';
 
 interface TakeAttendanceModalProps {
@@ -48,6 +49,7 @@ export const TakeAttendanceModal: React.FC<TakeAttendanceModalProps> = ({
     faculty,
     attendanceRecords,
     settings,
+    isOnline,
     getCourseGroupRegisteredStudents,
     submitAttendance
   } = useCollegeData();
@@ -63,6 +65,7 @@ export const TakeAttendanceModal: React.FC<TakeAttendanceModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [submitSuccess, setSubmitSuccess] = useState(false);
+  const [savedOffline, setSavedOffline] = useState(false);
 
   const offering = courseOfferings.find(o => o.id === session?.courseOfferingId);
   const course = courses.find(c => c.id === offering?.courseId);
@@ -90,6 +93,7 @@ export const TakeAttendanceModal: React.FC<TakeAttendanceModalProps> = ({
     setSearchQuery('');
     setErrorMessage(null);
     setSubmitSuccess(false);
+    setSavedOffline(false);
 
     const existingRecords = attendanceRecords.filter(r => r.classSessionId === session.id);
     const initialMap: Record<string, { status: AttendanceStatus; remarks: string }> = {};
@@ -184,6 +188,8 @@ export const TakeAttendanceModal: React.FC<TakeAttendanceModalProps> = ({
       return;
     }
     setErrorMessage(null);
+    setSubmitSuccess(false);
+    setSavedOffline(false);
     setIsSubmitting(true);
 
     const records = registeredStudents.map(stu => ({
@@ -200,10 +206,11 @@ export const TakeAttendanceModal: React.FC<TakeAttendanceModalProps> = ({
       return;
     }
 
+    setSavedOffline(Boolean(res.savedOffline));
     setSubmitSuccess(true);
     setTimeout(() => {
       onClose();
-    }, 450);
+    }, res.savedOffline ? 900 : 450);
   };
 
   const totalStudents = registeredStudents.length;
@@ -279,6 +286,15 @@ export const TakeAttendanceModal: React.FC<TakeAttendanceModalProps> = ({
             <span className="font-bold text-emerald-700">{sessionPercent}</span>
           </div>
         </div>
+
+        {!isOnline && (
+          <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg flex items-center gap-2 text-xs text-amber-900">
+            <WifiOff className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              No internet connection. Attendance will be stored on this device and uploaded automatically when online.
+            </span>
+          </div>
+        )}
 
         {isCorrectionLocked && (
           <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg flex items-center gap-2 text-xs text-amber-900">
@@ -448,9 +464,23 @@ export const TakeAttendanceModal: React.FC<TakeAttendanceModalProps> = ({
         )}
 
         {submitSuccess && (
-          <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center gap-2 text-xs text-emerald-800 font-semibold">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Attendance saved.</span>
+          <div
+            className={`px-3 py-2 rounded-lg flex items-center gap-2 text-xs font-semibold border ${
+              savedOffline
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            }`}
+          >
+            {savedOffline ? (
+              <WifiOff className="w-4 h-4 text-amber-600 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            )}
+            <span>
+              {savedOffline
+                ? 'Saved offline on this device. Will upload automatically when online.'
+                : 'Attendance saved.'}
+            </span>
           </div>
         )}
 

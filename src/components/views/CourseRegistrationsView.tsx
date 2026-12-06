@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { can } from '../../config/permissions';
 import { Badge } from '../common/UIComponents';
-import { Student } from '../../types';
+import { PaginationBar } from '../common/PaginationBar';
+import { Course, CourseCategory, CourseGroup, CourseOffering, Department, Student, StudentCourseRegistration } from '../../types';
 import {
   BookOpen,
   Users,
@@ -128,6 +129,16 @@ export const CourseRegistrationsView: React.FC = () => {
   const [filterDept, setFilterDept] = useState<string>(isHOD && hodDeptId ? hodDeptId : 'ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
+  const deferredStudentSearch = useDeferredValue(studentSearch);
+  const deferredCourseSearch = useDeferredValue(courseSearch);
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  const PAGE_SIZE = 50;
+  const [studentPage, setStudentPage] = useState(1);
+  const [showAllAllocStudents, setShowAllAllocStudents] = useState(false);
+  const [regPage, setRegPage] = useState(1);
+  const [showAllRegs, setShowAllRegs] = useState(false);
+
   // Keep HOD locked if role/profile resolves asynchronously
   useEffect(() => {
     if (isHOD && hodDeptId) {
@@ -208,21 +219,66 @@ export const CourseRegistrationsView: React.FC = () => {
       .sort((a, b) => (a.rollNumber || '').localeCompare(b.rollNumber || '', undefined, { numeric: true }));
   }, [students, selectedDeptId, selectedClassYear, selectedSemester]);
 
-  // Helper to get registrations for a student (optionally filtered to selectedSemester)
-  const getStudentRegs = (studentId: string, semOnly = false) => {
-    return studentCourseRegistrations.filter(r => {
-      if (r.studentId !== studentId) return false;
-      if (!semOnly || selectedSemester === 'ALL') return true;
-      const off = courseOfferings.find(o => o.id === r.courseOfferingId);
-      const crs = courses.find(c => c.id === off?.courseId);
-      const sem = off?.semesterNumber || crs?.defaultSemester || crs?.semester;
-      return sem === selectedSemester;
+  // O(1) lookup indices
+  const studentMap = useMemo(() => new Map<string, Student>(students.map(s => [s.id, s])), [students]);
+  const deptMap = useMemo(() => new Map<string, Department>(departments.map(d => [d.id, d])), [departments]);
+  const offeringMap = useMemo(() => new Map<string, CourseOffering>(courseOfferings.map(o => [o.id, o])), [courseOfferings]);
+  const courseMap = useMemo(() => new Map<string, Course>(courses.map(c => [c.id, c])), [courses]);
+  const categoryMap = useMemo(() => new Map<string, CourseCategory>(courseCategories.map(c => [c.id, c])), [courseCategories]);
+  const groupMap = useMemo(() => new Map<string, CourseGroup>(courseGroups.map(g => [g.id, g])), [courseGroups]);
+
+  const regsByStudentMap = useMemo(() => {
+    const map = new Map<string, StudentCourseRegistration[]>();
+    studentCourseRegistrations.forEach(r => {
+      const list = map.get(r.studentId) || [];
+      list.push(r);
+      map.set(r.studentId, list);
     });
-  };
+    return map;
+  }, [studentCourseRegistrations]);
+
+  const offeringStudentCountMap = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    studentCourseRegistrations.forEach(r => {
+      let set = map.get(r.courseOfferingId);
+      if (!set) {
+        set = new Set<string>();
+        map.set(r.courseOfferingId, set);
+      }
+      set.add(r.studentId);
+    });
+    return map;
+  }, [studentCourseRegistrations]);
+
+  const regKeySet = useMemo(() => {
+    const set = new Set<string>();
+    studentCourseRegistrations.forEach(r => {
+      set.add(`${r.studentId}::${r.courseOfferingId}`);
+    });
+    return set;
+  }, [studentCourseRegistrations]);
+
+  const selectedStudentIdSet = useMemo(() => new Set(selectedStudentIds), [selectedStudentIds]);
+  const selectedCourseKeySet = useMemo(() => new Set(selectedCourseKeys), [selectedCourseKeys]);
+
+  // Helper to get registrations for a student (optionally filtered to selectedSemester)
+  const getStudentRegs = useCallback(
+    (studentId: string, semOnly = false) => {
+      const all = regsByStudentMap.get(studentId) || [];
+      if (!semOnly || selectedSemester === 'ALL') return all;
+      return all.filter(r => {
+        const off = offeringMap.get(r.courseOfferingId);
+        const crs = off ? courseMap.get(off.courseId) : undefined;
+        const sem = off?.semesterNumber || crs?.defaultSemester || crs?.semester;
+        return sem === selectedSemester;
+      });
+    },
+    [regsByStudentMap, offeringMap, courseMap, selectedSemester]
+  );
 
   // Filtered students list in Step 4
   const visibleStudents = useMemo(() => {
-    const q = studentSearch.trim().toLowerCase();
+    const q = deferredStudentSearch.trim().toLowerCase();
     return scopedStudents.filter(s => {
       const semRegs = getStudentRegs(s.id, true);
       if (studentAllocFilter === 'UNALLOCATED' && semRegs.length > 0) return false;
@@ -235,7 +291,17 @@ export const CourseRegistrationsView: React.FC = () => {
         (s.admissionNumber && s.admissionNumber.toLowerCase().includes(q))
       );
     });
-  }, [scopedStudents, studentSearch, studentAllocFilter, studentCourseRegistrations, selectedSemester]);
+  }, [scopedStudents, deferredStudentSearch, studentAllocFilter, getStudentRegs]);
+
+  useEffect(() => {
+    setStudentPage(1);
+  }, [deferredStudentSearch, studentAllocFilter, selectedDeptId, selectedClassYear, selectedSemester]);
+
+  const pagedVisibleStudents = useMemo(() => {
+    if (showAllAllocStudents) return visibleStudents;
+    const start = (studentPage - 1) * PAGE_SIZE;
+    return visibleStudents.slice(start, start + PAGE_SIZE);
+  }, [visibleStudents, studentPage, showAllAllocStudents]);
 
   // Clean up selectedStudentIds if scope shrinks
   useEffect(() => {
@@ -257,15 +323,21 @@ export const CourseRegistrationsView: React.FC = () => {
   const inspectedStudentRegs = useMemo(() => {
     if (!activeInspectedStudent) return [];
     return getStudentRegs(activeInspectedStudent.id, false);
-  }, [activeInspectedStudent, studentCourseRegistrations]);
+  }, [activeInspectedStudent, getStudentRegs]);
 
   // Step 5: Build list of allocatable courses (combining existing offerings + courses without offerings yet)
   const availableCourses = useMemo<AllocatableCourseItem[]>(() => {
     const items: AllocatableCourseItem[] = [];
     const coveredCourseIds = new Set<string>();
+    const groupsByOffering = new Map<string, CourseGroup[]>();
+    courseGroups.forEach(g => {
+      const list = groupsByOffering.get(g.courseOfferingId) || [];
+      list.push(g);
+      groupsByOffering.set(g.courseOfferingId, list);
+    });
 
     courseOfferings.forEach(off => {
-      const crs = courses.find(c => c.id === off.courseId);
+      const crs = courseMap.get(off.courseId);
       if (!crs || crs.isActive === false) return;
       const sem = off.semesterNumber || crs.defaultSemester || crs.semester || 1;
       if (selectedSemester !== 'ALL' && sem !== selectedSemester) return;
@@ -276,7 +348,7 @@ export const CourseRegistrationsView: React.FC = () => {
       }
 
       coveredCourseIds.add(crs.id);
-      const groups = courseGroups.filter(g => g.courseOfferingId === off.id);
+      const groups = groupsByOffering.get(off.id) || [];
       items.push({
         key: off.id,
         courseId: crs.id,
@@ -331,7 +403,7 @@ export const CourseRegistrationsView: React.FC = () => {
   ]);
 
   const filteredAvailableCourses = useMemo(() => {
-    const q = courseSearch.trim().toLowerCase();
+    const q = deferredCourseSearch.trim().toLowerCase();
     return availableCourses.filter(item => {
       const effectiveCat = courseCategoryOverrides[item.key] || item.defaultCategoryId;
       if (courseCatFilter !== 'ALL' && effectiveCat !== courseCatFilter) return false;
@@ -341,24 +413,24 @@ export const CourseRegistrationsView: React.FC = () => {
         item.courseTitle.toLowerCase().includes(q)
       );
     });
-  }, [availableCourses, courseSearch, courseCatFilter, courseCategoryOverrides]);
+  }, [availableCourses, deferredCourseSearch, courseCatFilter, courseCategoryOverrides]);
 
   // Dashboard Summary Metrics for current Department / Class / Semester
   const scopedAllocatedCount = useMemo(() => {
     return scopedStudents.filter(s => getStudentRegs(s.id, true).length > 0).length;
-  }, [scopedStudents, studentCourseRegistrations, selectedSemester]);
+  }, [scopedStudents, getStudentRegs]);
 
   const scopedTotalEnrollments = useMemo(() => {
     const studentIdSet = new Set(scopedStudents.map(s => s.id));
     return studentCourseRegistrations.filter(r => {
       if (!studentIdSet.has(r.studentId)) return false;
       if (selectedSemester === 'ALL') return true;
-      const off = courseOfferings.find(o => o.id === r.courseOfferingId);
-      const crs = courses.find(c => c.id === off?.courseId);
+      const off = offeringMap.get(r.courseOfferingId);
+      const crs = off ? courseMap.get(off.courseId) : undefined;
       const sem = off?.semesterNumber || crs?.defaultSemester || crs?.semester;
       return sem === selectedSemester;
     }).length;
-  }, [scopedStudents, studentCourseRegistrations, courseOfferings, courses, selectedSemester]);
+  }, [scopedStudents, studentCourseRegistrations, offeringMap, courseMap, selectedSemester]);
 
   // Selection toggles
   const allVisibleStudentsSelected =
@@ -409,16 +481,15 @@ export const CourseRegistrationsView: React.FC = () => {
   const pendingAssignmentSummary = useMemo(() => {
     let newPairs = 0;
     let skippedExisting = 0;
+    const courseByKey = new Map<string, AllocatableCourseItem>(availableCourses.map(c => [c.key, c]));
 
     selectedStudentIds.forEach(stuId => {
       selectedCourseKeys.forEach(courseKey => {
-        const courseItem = availableCourses.find(c => c.key === courseKey);
+        const courseItem = courseByKey.get(courseKey);
         if (!courseItem) return;
         const already =
           courseItem.offeringId &&
-          studentCourseRegistrations.some(
-            r => r.studentId === stuId && r.courseOfferingId === courseItem.offeringId
-          );
+          regKeySet.has(`${stuId}::${courseItem.offeringId}`);
         if (already) {
           skippedExisting++;
         } else {
@@ -428,7 +499,7 @@ export const CourseRegistrationsView: React.FC = () => {
     });
 
     return { newPairs, skippedExisting };
-  }, [selectedStudentIds, selectedCourseKeys, availableCourses, studentCourseRegistrations]);
+  }, [selectedStudentIds, selectedCourseKeys, availableCourses, regKeySet]);
 
   // Execute Bulk / Individual Course Assignment
   const handleAssignSelectedCourses = async () => {
@@ -597,31 +668,54 @@ export const CourseRegistrationsView: React.FC = () => {
   };
 
   // Master Directory Filter
-  const filteredRegistrations = studentCourseRegistrations.filter(reg => {
-    if (isStudent) {
-      if (!currentStudent || reg.studentId !== currentStudent.id) return false;
-    }
+  const filteredRegistrations = useMemo(() => {
+    const q = deferredSearchQuery.toLowerCase().trim();
+    return studentCourseRegistrations.filter(reg => {
+      if (isStudent) {
+        if (!currentStudent || reg.studentId !== currentStudent.id) return false;
+      }
 
-    const student = students.find(s => s.id === reg.studentId);
-    const offering = courseOfferings.find(o => o.id === reg.courseOfferingId);
-    const course = courses.find(c => c.id === offering?.courseId);
+      const student = studentMap.get(reg.studentId);
+      const offering = offeringMap.get(reg.courseOfferingId);
+      const course = offering ? courseMap.get(offering.courseId) : undefined;
 
-    const matchesCourse = filterCourse === 'ALL' || offering?.id === filterCourse;
-    const matchesCat = filterCategory === 'ALL' || reg.courseCategoryId === filterCategory;
-    const matchesDept = filterDept === 'ALL' || student?.homeDepartmentId === filterDept;
+      const matchesCourse = filterCourse === 'ALL' || offering?.id === filterCourse;
+      const matchesCat = filterCategory === 'ALL' || reg.courseCategoryId === filterCategory;
+      const matchesDept = filterDept === 'ALL' || student?.homeDepartmentId === filterDept;
 
-    const q = searchQuery.toLowerCase().trim();
-    const matchesSearch =
-      !q ||
-      (student?.fullName && student.fullName.toLowerCase().includes(q)) ||
-      (student?.rollNumber && student.rollNumber.toLowerCase().includes(q)) ||
-      (student?.universityRegisterNumber &&
-        student.universityRegisterNumber.toLowerCase().includes(q)) ||
-      (course?.courseTitle && course.courseTitle.toLowerCase().includes(q)) ||
-      (course?.courseCode && course.courseCode.toLowerCase().includes(q));
+      const matchesSearch =
+        !q ||
+        (student?.fullName && student.fullName.toLowerCase().includes(q)) ||
+        (student?.rollNumber && student.rollNumber.toLowerCase().includes(q)) ||
+        (student?.universityRegisterNumber &&
+          student.universityRegisterNumber.toLowerCase().includes(q)) ||
+        (course?.courseTitle && course.courseTitle.toLowerCase().includes(q)) ||
+        (course?.courseCode && course.courseCode.toLowerCase().includes(q));
 
-    return matchesCourse && matchesCat && matchesDept && matchesSearch;
-  });
+      return matchesCourse && matchesCat && matchesDept && matchesSearch;
+    });
+  }, [
+    studentCourseRegistrations,
+    isStudent,
+    currentStudent,
+    studentMap,
+    offeringMap,
+    courseMap,
+    filterCourse,
+    filterCategory,
+    filterDept,
+    deferredSearchQuery
+  ]);
+
+  useEffect(() => {
+    setRegPage(1);
+  }, [filterCourse, filterCategory, filterDept, deferredSearchQuery]);
+
+  const pagedRegistrations = useMemo(() => {
+    if (showAllRegs) return filteredRegistrations;
+    const start = (regPage - 1) * PAGE_SIZE;
+    return filteredRegistrations.slice(start, start + PAGE_SIZE);
+  }, [filteredRegistrations, regPage, showAllRegs]);
 
   if (isStudent && !currentStudent) {
     return (
@@ -934,12 +1028,12 @@ export const CourseRegistrationsView: React.FC = () => {
                     </p>
                   </div>
                 ) : (
-                  visibleStudents.map(stu => {
-                    const isChecked = selectedStudentIds.includes(stu.id);
+                  pagedVisibleStudents.map(stu => {
+                    const isChecked = selectedStudentIdSet.has(stu.id);
                     const isInspected = activeInspectedStudent?.id === stu.id;
                     const semRegs = getStudentRegs(stu.id, true);
                     const totalRegs = getStudentRegs(stu.id, false);
-                    const dept = departments.find(d => d.id === stu.homeDepartmentId);
+                    const dept = deptMap.get(stu.homeDepartmentId);
                     const yr = getStudentYear(stu);
 
                     return (
@@ -998,6 +1092,16 @@ export const CourseRegistrationsView: React.FC = () => {
                   })
                 )}
               </div>
+
+              <PaginationBar
+                totalItems={visibleStudents.length}
+                page={studentPage}
+                pageSize={PAGE_SIZE}
+                showAll={showAllAllocStudents}
+                onPageChange={setStudentPage}
+                onToggleShowAll={() => setShowAllAllocStudents(prev => !prev)}
+                itemLabel="students"
+              />
 
               {/* Inspected Student's Existing Courses Panel */}
               {activeInspectedStudent && (
@@ -1163,20 +1267,17 @@ export const CourseRegistrationsView: React.FC = () => {
                   </div>
                 ) : (
                   filteredAvailableCourses.map(item => {
-                    const isChecked = selectedCourseKeys.includes(item.key);
-                    const dept = departments.find(d => d.id === item.departmentId);
+                    const isChecked = selectedCourseKeySet.has(item.key);
+                    const dept = deptMap.get(item.departmentId);
                     const selectedCatId =
                       courseCategoryOverrides[item.key] || item.defaultCategoryId;
-                    const cat = courseCategories.find(c => c.id === selectedCatId);
+                    const cat = categoryMap.get(selectedCatId);
 
                     // Count how many selected students already have this offering
+                    const offeringStudents = item.offeringId ? offeringStudentCountMap.get(item.offeringId) : undefined;
                     const alreadyAssignedCount =
-                      selectedStudentIds.length > 0 && item.offeringId
-                        ? selectedStudentIds.filter(sid =>
-                            studentCourseRegistrations.some(
-                              r => r.studentId === sid && r.courseOfferingId === item.offeringId
-                            )
-                          ).length
+                      selectedStudentIds.length > 0 && offeringStudents
+                        ? selectedStudentIds.reduce((cnt, sid) => cnt + (offeringStudents.has(sid) ? 1 : 0), 0)
                         : 0;
                     const allAlreadyHave =
                       selectedStudentIds.length > 0 &&
@@ -1430,13 +1531,13 @@ export const CourseRegistrationsView: React.FC = () => {
                       </td>
                     </tr>
                   ) : (
-                    filteredRegistrations.map(reg => {
-                      const student = students.find(s => s.id === reg.studentId);
-                      const homeDept = departments.find(d => d.id === student?.homeDepartmentId);
-                      const offering = courseOfferings.find(o => o.id === reg.courseOfferingId);
-                      const course = courses.find(c => c.id === offering?.courseId);
-                      const category = courseCategories.find(cat => cat.id === reg.courseCategoryId);
-                      const group = courseGroups.find(g => g.id === reg.courseGroupId);
+                    pagedRegistrations.map(reg => {
+                      const student = studentMap.get(reg.studentId);
+                      const homeDept = student ? deptMap.get(student.homeDepartmentId) : undefined;
+                      const offering = offeringMap.get(reg.courseOfferingId);
+                      const course = offering ? courseMap.get(offering.courseId) : undefined;
+                      const category = categoryMap.get(reg.courseCategoryId);
+                      const group = groupMap.get(reg.courseGroupId);
 
                       return (
                         <tr key={reg.id} className="hover:bg-slate-50/80 transition-colors">
@@ -1499,6 +1600,15 @@ export const CourseRegistrationsView: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              totalItems={filteredRegistrations.length}
+              page={regPage}
+              pageSize={PAGE_SIZE}
+              showAll={showAllRegs}
+              onPageChange={setRegPage}
+              onToggleShowAll={() => setShowAllRegs(prev => !prev)}
+              itemLabel="allocations"
+            />
           </div>
         </div>
       )}

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef, startTransition } from 'react';
 import {
   SystemSettings,
   Department,
@@ -42,6 +42,7 @@ import {
   DepartmentAttendancePolicy
 } from '../types';
 import {
+  buildDualAttendanceLookupIndex,
   calculateStudentDualAttendance,
   DualAttendanceSummary
 } from '../utils/dualAttendanceEngine';
@@ -78,6 +79,7 @@ import {
   initialFacultyAssignmentHistory
 } from '../data/initialData';
 import { generateDefaultStudentPassword } from '../utils/credentialValidation';
+import { findDuplicateStudent } from '../utils/studentDuplicateCheck';
 import { useAuth } from './AuthContext';
 import { departmentService } from '../services/departmentService';
 import { programmeService } from '../services/programmeService';
@@ -97,6 +99,18 @@ import { firebaseSyncService } from '../services/firebaseSyncService';
 import { pushNotificationService } from '../services/pushNotificationService';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { can, canManageDepartmentScope } from '../config/permissions';
+import { scheduleStorageWrite, cancelAllPendingStorageWrites } from '../lib/idleStorageQueue';
+import { securityShieldService } from '../services/securityShieldService';
+import {
+  OfflineAttendanceQueueItem,
+  isBrowserOnline,
+  isNetworkOrOfflineError,
+  loadOfflineAttendanceQueue,
+  removeOfflineAttendanceQueueItem,
+  upsertOfflineAttendanceQueueItem,
+  updateOfflineAttendanceQueueItemError,
+  mergeOfflineAttendanceIntoState
+} from '../utils/offlineAttendanceQueue';
 
 export type SyncStatus = 'CONNECTED' | 'SYNCING' | 'PARTIAL' | 'OFFLINE';
 
@@ -125,9 +139,14 @@ export interface DomainHealth {
 
 interface CollegeDataContextType {
   isDbConnected: boolean;
+  isOnline: boolean;
   syncStatus: SyncStatus;
   domainHealth: DomainHealth;
   lastSyncTimestamp: string | null;
+  pendingOfflineAttendanceCount: number;
+  pendingOfflineSessionIds: string[];
+  isSyncingOfflineAttendance: boolean;
+  syncPendingOfflineAttendance: () => Promise<{ uploadedCount: number; remainingCount: number }>;
   syncWithDatabase: () => Promise<void>;
   settings: SystemSettings;
   updateSettings: (newSettings: Partial<SystemSettings>) => Promise<{ success: boolean; error?: string }>;
@@ -258,7 +277,7 @@ interface CollegeDataContextType {
     classSessionId: string,
     records: { studentId: string; status: AttendanceStatus; remarks?: string }[],
     topicCovered?: string
-  ) => Promise<{ success: boolean; error?: string }>;
+  ) => Promise<{ success: boolean; savedOffline?: boolean; error?: string }>;
 
   correctionRequests: AttendanceCorrectionRequest[];
   submitCorrectionRequest: (req: Omit<AttendanceCorrectionRequest, 'id' | 'requestedDate' | 'status'>) => Promise<{ success: boolean; data?: AttendanceCorrectionRequest; error?: string }>;
@@ -363,7 +382,10 @@ interface CollegeDataContextType {
     filename?: string,
     options?: { departmentId?: string; studentIds?: string[] }
   ) => void;
-  resetToDefaultData: (wipeSupabaseTestData?: boolean) => Promise<void> | void;
+  resetToDefaultData: (
+    wipeSupabaseTestData?: boolean,
+    resetPassword?: string
+  ) => Promise<{ success: boolean; error?: string }>;
 }
 
 const CollegeDataContext = createContext<CollegeDataContextType | undefined>(undefined);
@@ -522,6 +544,10 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
     return initialStudents;
   });
+  const studentsRef = useRef<Student[]>(students);
+  useEffect(() => {
+    studentsRef.current = students;
+  }, [students]);
 
   const [semesterEnrollments, setSemesterEnrollments] = useState<SemesterEnrollment[]>(() => {
     const saved = localStorage.getItem(`${STORAGE_PREFIX}semester_enrollments`);
@@ -558,14 +584,20 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return saved ? JSON.parse(saved) : initialTimetableEntries;
   });
 
+  const [pendingOfflineQueue, setPendingOfflineQueue] = useState<OfflineAttendanceQueueItem[]>(() =>
+    loadOfflineAttendanceQueue()
+  );
+
   const [classSessions, setClassSessions] = useState<ClassSession[]>(() => {
     const saved = localStorage.getItem(`${STORAGE_PREFIX}class_sessions`);
-    return saved ? JSON.parse(saved) : initialClassSessions;
+    const base: ClassSession[] = saved ? JSON.parse(saved) : initialClassSessions;
+    return mergeOfflineAttendanceIntoState(base, [], loadOfflineAttendanceQueue()).sessions;
   });
 
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() => {
     const saved = localStorage.getItem(`${STORAGE_PREFIX}attendance_records`);
-    return saved ? JSON.parse(saved) : initialAttendanceRecords;
+    const base: AttendanceRecord[] = saved ? JSON.parse(saved) : initialAttendanceRecords;
+    return mergeOfflineAttendanceIntoState([], base, loadOfflineAttendanceQueue()).records;
   });
 
   const [correctionRequests, setCorrectionRequests] = useState<AttendanceCorrectionRequest[]>(() => {
@@ -623,118 +655,154 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return saved ? JSON.parse(saved) : initialFacultyAssignmentHistory;
   });
 
-  // Auto-persist reactive changes to localStorage
+  // Skip redundant initial-mount serialization; schedule subsequent updates during browser idle
+  const hasMountedStorageRef = useRef(false);
+
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}faculty_subject_requests`, JSON.stringify(facultySubjectRequests));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}faculty_subject_requests`, facultySubjectRequests);
   }, [facultySubjectRequests]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}faculty_assignment_history`, JSON.stringify(facultyAssignmentHistory));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}faculty_assignment_history`, facultyAssignmentHistory);
   }, [facultyAssignmentHistory]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}settings`, JSON.stringify(settings));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}settings`, settings);
   }, [settings]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}departments`, JSON.stringify(departments));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}departments`, departments);
   }, [departments]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}programmes`, JSON.stringify(programmes));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}programmes`, programmes);
   }, [programmes]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}admission_batches`, JSON.stringify(admissionBatches));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}admission_batches`, admissionBatches);
   }, [admissionBatches]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}course_categories`, JSON.stringify(courseCategories));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}course_categories`, courseCategories);
   }, [courseCategories]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}courses`, JSON.stringify(courses));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}courses`, courses);
   }, [courses]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}course_offerings`, JSON.stringify(courseOfferings));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}course_offerings`, courseOfferings);
   }, [courseOfferings]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}course_groups`, JSON.stringify(courseGroups));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}course_groups`, courseGroups);
   }, [courseGroups]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}students`, JSON.stringify(students));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}students`, students);
   }, [students]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}student_course_registrations`, JSON.stringify(studentCourseRegistrations));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}student_course_registrations`, studentCourseRegistrations);
   }, [studentCourseRegistrations]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}faculty`, JSON.stringify(faculty));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}faculty`, faculty);
   }, [faculty]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}faculty_assignments`, JSON.stringify(facultyAssignments));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}faculty_assignments`, facultyAssignments);
   }, [facultyAssignments]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}timetable_periods`, JSON.stringify(timetablePeriods));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}timetable_periods`, timetablePeriods);
   }, [timetablePeriods]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}timetable_entries`, JSON.stringify(timetableEntries));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}timetable_entries`, timetableEntries);
   }, [timetableEntries]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}class_sessions`, JSON.stringify(classSessions));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}class_sessions`, classSessions);
   }, [classSessions]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}attendance_records`, JSON.stringify(attendanceRecords));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}attendance_records`, attendanceRecords);
   }, [attendanceRecords]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}correction_requests`, JSON.stringify(correctionRequests));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}correction_requests`, correctionRequests);
   }, [correctionRequests]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}substitute_assignments`, JSON.stringify(substituteAssignments));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}substitute_assignments`, substituteAssignments);
   }, [substituteAssignments]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}announcements`, JSON.stringify(announcements));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}announcements`, announcements);
   }, [announcements]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}notifications`, JSON.stringify(notifications));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}notifications`, notifications);
   }, [notifications]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}audit_logs`, JSON.stringify(auditLogs));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}audit_logs`, auditLogs);
   }, [auditLogs]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}special_attendance_events`, JSON.stringify(specialAttendanceEvents));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}special_attendance_events`, specialAttendanceEvents);
   }, [specialAttendanceEvents]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}special_attendance_records`, JSON.stringify(specialAttendanceRecords));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}special_attendance_records`, specialAttendanceRecords);
   }, [specialAttendanceRecords]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}daily_schedule_overrides`, JSON.stringify(dailyScheduleOverrides));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}daily_schedule_overrides`, dailyScheduleOverrides);
   }, [dailyScheduleOverrides]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_PREFIX}class_tutor_assignments`, JSON.stringify(classTutorAssignments));
+    if (!hasMountedStorageRef.current) return;
+    scheduleStorageWrite(`${STORAGE_PREFIX}class_tutor_assignments`, classTutorAssignments);
   }, [classTutorAssignments]);
+
+  useEffect(() => {
+    hasMountedStorageRef.current = true;
+  }, []);
 
   // Database Connection State & Initial Hydration
   const [isDbConnected, setIsDbConnected] = useState<boolean>(false);
-  const [syncStatus, setSyncStatus] = useState<SyncStatus>('SYNCING');
+  const [isOnline, setIsOnline] = useState<boolean>(() => isBrowserOnline());
+  const [isSyncingOfflineAttendance, setIsSyncingOfflineAttendance] = useState<boolean>(false);
+  const isFlushingOfflineQueueRef = useRef<boolean>(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => (isBrowserOnline() ? 'SYNCING' : 'OFFLINE'));
   const [lastSyncTimestamp, setLastSyncTimestamp] = useState<string | null>(null);
   const [domainHealth, setDomainHealth] = useState<DomainHealth>({
     departments: 'empty',
@@ -759,9 +827,282 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     settings: 'ok'
   });
 
+  const pendingOfflineSessionIds = useMemo(
+    () => pendingOfflineQueue.map(item => item.localSessionId),
+    [pendingOfflineQueue]
+  );
+
+  const syncPendingOfflineAttendance = async (): Promise<{ uploadedCount: number; remainingCount: number }> => {
+    const initialQueue = loadOfflineAttendanceQueue();
+    if (initialQueue.length === 0) {
+      setPendingOfflineQueue([]);
+      return { uploadedCount: 0, remainingCount: 0 };
+    }
+
+    if (!isBrowserOnline() || !isSupabaseConfigured || isFlushingOfflineQueueRef.current) {
+      return { uploadedCount: 0, remainingCount: initialQueue.length };
+    }
+
+    isFlushingOfflineQueueRef.current = true;
+    setIsSyncingOfflineAttendance(true);
+    let uploadedCount = 0;
+
+    try {
+      for (let idx = 0; idx < initialQueue.length; idx++) {
+        if (!isBrowserOnline()) break;
+        const item = initialQueue[idx];
+        let targetSessionId = item.localSessionId;
+
+        if (item.localSessionId.startsWith('offline-')) {
+          const { id: _ignoredLocalId, ...sessionWithoutId } = item.sessionSnapshot;
+          const createRes = await attendanceService.createSession({
+            ...sessionWithoutId,
+            status: 'CONDUCTED',
+            attendanceSubmitted: false
+          });
+
+          if (createRes.error || !createRes.data) {
+            if (isNetworkOrOfflineError(createRes.error)) {
+              break;
+            }
+            updateOfflineAttendanceQueueItemError(
+              item.queueId,
+              createRes.error?.message || 'Failed to create offline session in database.'
+            );
+            continue;
+          }
+          targetSessionId = createRes.data.id;
+        }
+
+        const submitRes = await attendanceService.submitSessionAttendance(
+          targetSessionId,
+          item.records,
+          item.facultyId,
+          item.topicCovered,
+          item.actorName,
+          item.actorRole,
+          { isOfflineSync: true, markedTimestamp: item.markedAt }
+        );
+
+        if (!submitRes.success) {
+          if (isNetworkOrOfflineError(submitRes.error)) {
+            break;
+          }
+          updateOfflineAttendanceQueueItemError(
+            item.queueId,
+            submitRes.error?.message || 'Failed to upload offline attendance.'
+          );
+          continue;
+        }
+
+        removeOfflineAttendanceQueueItem(item.queueId);
+        uploadedCount++;
+
+        const confirmedTs = submitRes.submittedTimestamp || item.markedAt;
+
+        setClassSessions(prev => {
+          const migratedSession: ClassSession = {
+            ...item.sessionSnapshot,
+            id: targetSessionId,
+            status: 'CONDUCTED',
+            attendanceSubmitted: true,
+            submittedTimestamp: confirmedTs,
+            topicCovered: item.topicCovered || item.sessionSnapshot.topicCovered
+          };
+          const withoutOld = prev.filter(
+            s => s.id !== item.localSessionId && s.id !== targetSessionId
+          );
+          return [migratedSession, ...withoutOld];
+        });
+
+        setAttendanceRecords(prev => {
+          const filtered = prev.filter(
+            a => a.classSessionId !== item.localSessionId && a.classSessionId !== targetSessionId
+          );
+          const syncedRecords: AttendanceRecord[] = item.records.map(r => ({
+            id: `att-${targetSessionId}-${r.studentId}`,
+            classSessionId: targetSessionId,
+            studentId: r.studentId,
+            status: r.status,
+            markedByFacultyId: item.facultyId,
+            markedTimestamp: confirmedTs,
+            remarks: r.remarks
+          }));
+          return [...filtered, ...syncedRecords];
+        });
+
+        addAuditLog('SYNC_OFFLINE_ATTENDANCE', 'CLASS_SESSION', targetSessionId, {
+          localSessionId: item.localSessionId,
+          totalRecords: item.records.length,
+          markedAt: item.markedAt,
+          uploadedAt: new Date().toISOString()
+        });
+
+        if (idx < initialQueue.length - 1) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+      }
+    } finally {
+      const remaining = loadOfflineAttendanceQueue();
+      setPendingOfflineQueue(remaining);
+      isFlushingOfflineQueueRef.current = false;
+      setIsSyncingOfflineAttendance(false);
+    }
+
+    return {
+      uploadedCount,
+      remainingCount: loadOfflineAttendanceQueue().length
+    };
+  };
+
   const syncWithDatabase = async () => {
+    if (!isBrowserOnline()) {
+      setIsOnline(false);
+      setSyncStatus('OFFLINE');
+      setIsDbConnected(false);
+      return;
+    }
+
     setSyncStatus('SYNCING');
     try {
+      // Flush any locally queued offline attendance first when authenticated
+      if (user?.id) {
+        await syncPendingOfflineAttendance();
+      }
+      // Phase 1 (Public Homepage / Unauthenticated Boot): fetch only public catalog/notice metadata
+      if (!user?.id) {
+        const [deptRes, progRes, annRes, settRes] = await Promise.allSettled([
+          departmentService.getDepartments(),
+          programmeService.getProgrammes(),
+          announcementService.getAnnouncements(),
+          settingsService.getSettings()
+        ]);
+
+        const publicHealth: DomainHealth = {
+          departments: 'empty',
+          programmes: 'empty',
+          courses: 'empty',
+          courseCategories: 'empty',
+          courseOfferings: 'empty',
+          courseGroups: 'empty',
+          students: 'empty',
+          faculty: 'empty',
+          facultyAssignments: 'empty',
+          timetablePeriods: 'empty',
+          timetableEntries: 'empty',
+          classSessions: 'empty',
+          attendanceRecords: 'empty',
+          correctionRequests: 'empty',
+          studentRegistrations: 'empty',
+          semesterEnrollments: 'empty',
+          announcements: 'empty',
+          auditLogs: 'empty',
+          specialAttendance: 'empty',
+          settings: 'ok'
+        };
+
+        let pubSuccess = 0;
+        let pubErrors = 0;
+
+        startTransition(() => {
+          if (deptRes.status === 'fulfilled') {
+            if (deptRes.value.error) {
+              publicHealth.departments = 'error';
+              pubErrors++;
+            } else if (deptRes.value.data && deptRes.value.data.length > 0) {
+              let policyOverrides: Record<string, DepartmentAttendancePolicy> = {};
+              try {
+                const rawOverrides = localStorage.getItem(`${STORAGE_PREFIX}dept_attendance_policies`);
+                if (rawOverrides) policyOverrides = JSON.parse(rawOverrides);
+              } catch {
+                // ignore
+              }
+              const dbHasPolicyColumn = Boolean(deptRes.value.hasPolicyColumn);
+              setDepartments(
+                deptRes.value.data.map(d => ({
+                  ...d,
+                  attendancePolicy: dbHasPolicyColumn
+                    ? (d.attendancePolicy || 'HOUR_WISE')
+                    : (policyOverrides[d.id] || d.attendancePolicy || 'HOUR_WISE')
+                }))
+              );
+              publicHealth.departments = 'ok';
+              pubSuccess++;
+            } else {
+              publicHealth.departments = 'empty';
+              pubSuccess++;
+            }
+          } else {
+            publicHealth.departments = 'error';
+            pubErrors++;
+          }
+
+          if (progRes.status === 'fulfilled') {
+            if (progRes.value.error) {
+              publicHealth.programmes = 'error';
+              pubErrors++;
+            } else if (progRes.value.data && progRes.value.data.length > 0) {
+              setProgrammes(progRes.value.data);
+              publicHealth.programmes = 'ok';
+              pubSuccess++;
+            } else {
+              publicHealth.programmes = 'empty';
+              pubSuccess++;
+            }
+          } else {
+            publicHealth.programmes = 'error';
+            pubErrors++;
+          }
+
+          if (annRes.status === 'fulfilled') {
+            if (annRes.value.error) {
+              publicHealth.announcements = 'error';
+              pubErrors++;
+            } else if (annRes.value.data && annRes.value.data.length > 0) {
+              setAnnouncements(annRes.value.data.filter(a => !a.id.includes('demo') && !a.id.includes('sample')));
+              publicHealth.announcements = 'ok';
+              pubSuccess++;
+            } else {
+              setAnnouncements([]);
+              publicHealth.announcements = 'empty';
+              pubSuccess++;
+            }
+          } else {
+            publicHealth.announcements = 'error';
+            pubErrors++;
+          }
+
+          if (settRes.status === 'fulfilled') {
+            if (settRes.value.error) {
+              publicHealth.settings = 'error';
+              pubErrors++;
+            } else if (settRes.value.data) {
+              setSettings(settRes.value.data);
+              publicHealth.settings = 'ok';
+              pubSuccess++;
+            }
+          } else {
+            publicHealth.settings = 'error';
+            pubErrors++;
+          }
+
+          setDomainHealth(publicHealth);
+          setLastSyncTimestamp(new Date().toISOString());
+          if (pubErrors === 0 && pubSuccess > 0) {
+            setSyncStatus('CONNECTED');
+            setIsDbConnected(true);
+          } else if (pubSuccess > 0) {
+            setSyncStatus('PARTIAL');
+            setIsDbConnected(true);
+          } else {
+            setSyncStatus('OFFLINE');
+            setIsDbConnected(false);
+          }
+        });
+        return;
+      }
+
+      // Phase 2 (Authenticated Portal Session): full institutional hydration
       const [
         deptRes,
         progRes,
@@ -1083,18 +1424,30 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         errorCount++;
       }
 
+      const remainingOfflineQueue = loadOfflineAttendanceQueue();
+
       // Class Sessions
       if (sessRes.status === 'fulfilled') {
         if (sessRes.value.error) {
           health.classSessions = 'error';
           errorCount++;
         } else if (sessRes.value.data && sessRes.value.data.length > 0) {
-          setClassSessions(sessRes.value.data);
+          const mergedSessions = mergeOfflineAttendanceIntoState(
+            sessRes.value.data,
+            [],
+            remainingOfflineQueue
+          ).sessions;
+          setClassSessions(mergedSessions);
           health.classSessions = 'ok';
           successCount++;
         } else {
-          setClassSessions([]);
-          health.classSessions = 'empty';
+          const mergedSessions = mergeOfflineAttendanceIntoState(
+            [],
+            [],
+            remainingOfflineQueue
+          ).sessions;
+          setClassSessions(mergedSessions);
+          health.classSessions = remainingOfflineQueue.length > 0 ? 'ok' : 'empty';
           successCount++;
         }
       } else {
@@ -1108,12 +1461,22 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           health.attendanceRecords = 'error';
           errorCount++;
         } else if (attRes.value.data && attRes.value.data.length > 0) {
-          setAttendanceRecords(attRes.value.data);
+          const mergedRecords = mergeOfflineAttendanceIntoState(
+            [],
+            attRes.value.data,
+            remainingOfflineQueue
+          ).records;
+          setAttendanceRecords(mergedRecords);
           health.attendanceRecords = 'ok';
           successCount++;
         } else {
-          setAttendanceRecords([]);
-          health.attendanceRecords = 'empty';
+          const mergedRecords = mergeOfflineAttendanceIntoState(
+            [],
+            [],
+            remainingOfflineQueue
+          ).records;
+          setAttendanceRecords(mergedRecords);
+          health.attendanceRecords = remainingOfflineQueue.length > 0 ? 'ok' : 'empty';
           successCount++;
         }
       } else {
@@ -1274,20 +1637,22 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
       }
 
-      setDomainHealth(health);
-      setLastSyncTimestamp(new Date().toISOString());
+      startTransition(() => {
+        setDomainHealth(health);
+        setLastSyncTimestamp(new Date().toISOString());
 
-      // Overall database status calculation
-      if (errorCount === 0 && successCount > 0) {
-        setSyncStatus('CONNECTED');
-        setIsDbConnected(true);
-      } else if (successCount > 0 && errorCount > 0) {
-        setSyncStatus('PARTIAL');
-        setIsDbConnected(true);
-      } else {
-        setSyncStatus('OFFLINE');
-        setIsDbConnected(false);
-      }
+        // Overall database status calculation
+        if (errorCount === 0 && successCount > 0) {
+          setSyncStatus('CONNECTED');
+          setIsDbConnected(true);
+        } else if (successCount > 0 && errorCount > 0) {
+          setSyncStatus('PARTIAL');
+          setIsDbConnected(true);
+        } else {
+          setSyncStatus('OFFLINE');
+          setIsDbConnected(false);
+        }
+      });
     } catch (err) {
       console.warn('Supabase sync error:', err);
       setSyncStatus('OFFLINE');
@@ -1299,8 +1664,46 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     syncWithDatabase();
   }, [user?.id]);
 
+  // Listen to browser connectivity changes and auto-upload queued offline attendance when online
+  useEffect(() => {
+    const handleOnline = async () => {
+      setIsOnline(true);
+      if (user?.id) {
+        await syncPendingOfflineAttendance();
+        await syncWithDatabase();
+      }
+    };
+
+    const handleOffline = () => {
+      setIsOnline(false);
+      setSyncStatus('OFFLINE');
+      setIsDbConnected(false);
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [user?.id]);
+
+  // Background retry when there are pending offline items and internet is available
+  useEffect(() => {
+    if (!user?.id || !isOnline || pendingOfflineQueue.length === 0) return;
+
+    const timer = window.setInterval(() => {
+      if (isBrowserOnline()) {
+        syncPendingOfflineAttendance();
+      }
+    }, 20000);
+
+    return () => window.clearInterval(timer);
+  }, [user?.id, isOnline, pendingOfflineQueue.length]);
+
   useEffect(() => {
     const handleAuthLogout = () => {
+      cancelAllPendingStorageWrites(STORAGE_PREFIX);
       if (typeof window !== 'undefined') {
         Object.keys(localStorage).forEach(k => {
           if (k.startsWith(STORAGE_PREFIX) && k !== `${STORAGE_PREFIX}clean_production_purged_v12_nodemo`) {
@@ -1706,6 +2109,18 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     // If username is not set, set to university register number
     const finalUsername = student.username?.trim() || student.universityRegisterNumber?.trim().toUpperCase() || `stu${Date.now().toString().slice(-4)}`;
 
+    const duplicate = findDuplicateStudent(
+      {
+        universityRegisterNumber: student.universityRegisterNumber,
+        mobileNumber: student.mobileNumber || student.phone || student.phoneNumber,
+        email: student.email
+      },
+      studentsRef.current
+    );
+    if (duplicate) {
+      return { success: false, error: duplicate.message };
+    }
+
     // Compute default password only from DOB + Mobile when no custom password was supplied
     let finalPassword = student.password?.trim() || '';
     if (!finalPassword) {
@@ -1736,6 +2151,7 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         Math.ceil((res.data.currentSemester || payloadStudent.currentSemester || 1) / 2),
       admissionBatch: res.data.admissionBatch || payloadStudent.admissionBatch || ''
     };
+    studentsRef.current = [createdStudent, ...studentsRef.current];
     setStudents(prev => [createdStudent, ...prev]);
 
     // Automatically create semester 1 enrollment
@@ -1755,13 +2171,26 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
   };
 
   const updateStudent = async (id: string, student: Partial<Student>): Promise<{ success: boolean; error?: string }> => {
-    const prevStudent = students.find(s => s.id === id);
+    const prevStudent = studentsRef.current.find(s => s.id === id) || students.find(s => s.id === id);
     if (!prevStudent) return { success: false, error: 'Student not found.' };
 
     const { password: incomingPassword, ...safePatch } = student;
     const updated: Student = { ...prevStudent, ...safePatch, password: '' };
     if (safePatch.universityRegisterNumber && (!updated.username || updated.username === prevStudent.universityRegisterNumber)) {
       updated.username = safePatch.universityRegisterNumber.trim().toUpperCase();
+    }
+
+    const duplicate = findDuplicateStudent(
+      {
+        universityRegisterNumber: updated.universityRegisterNumber,
+        mobileNumber: updated.mobileNumber || updated.phone || updated.phoneNumber,
+        email: updated.email
+      },
+      studentsRef.current,
+      id
+    );
+    if (duplicate) {
+      return { success: false, error: duplicate.message };
     }
 
     const dbPayload: Partial<Student> = incomingPassword?.trim()
@@ -1773,6 +2202,7 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return { success: false, error: res.error?.message || 'Failed to update student in database.' };
     }
 
+    studentsRef.current = studentsRef.current.map(s => (s.id === id ? updated : s));
     setStudents(prev => prev.map(s => (s.id === id ? updated : s)));
     addAuditLog('UPDATE_STUDENT', 'STUDENT', id, { ...updated, password: '' }, { ...prevStudent, password: '' });
     return { success: true };
@@ -1784,6 +2214,7 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       if (!res.success) {
         return { success: false, error: res.error?.message || 'Failed to delete student from database.' };
       }
+      studentsRef.current = studentsRef.current.filter(s => s.id !== id);
       setStudents(prev => prev.filter(s => s.id !== id));
       setStudentCourseRegistrations(prev => prev.filter(r => r.studentId !== id));
       setAttendanceRecords(prev => prev.filter(a => a.studentId !== id));
@@ -2502,8 +2933,43 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   // Class Sessions
   const addClassSession = async (session: Omit<ClassSession, 'id'>): Promise<{ success: boolean; data?: ClassSession; error?: string; id?: string }> => {
+    const createLocalOfflineSession = (): ClassSession => {
+      const localId = session.timetableEntryId
+        ? `offline-tt-${session.timetableEntryId}-${session.date}`
+        : `offline-sess-${Date.now()}-${randomDigits(4)}`;
+      const existingLocal = classSessions.find(
+        s =>
+          s.id === localId ||
+          (s.courseGroupId === session.courseGroupId &&
+            s.date === session.date &&
+            s.periodId === session.periodId &&
+            s.status !== 'CANCELLED')
+      );
+      if (existingLocal) return existingLocal;
+      return {
+        ...session,
+        id: localId
+      };
+    };
+
+    if (!isBrowserOnline() || !isSupabaseConfigured) {
+      const offlineSession = createLocalOfflineSession();
+      setClassSessions(prev => (prev.some(s => s.id === offlineSession.id) ? prev : [offlineSession, ...prev]));
+      if (!isBrowserOnline()) {
+        setIsOnline(false);
+        setSyncStatus('OFFLINE');
+        setIsDbConnected(false);
+      }
+      return { success: true, data: offlineSession, id: offlineSession.id };
+    }
+
     const res = await attendanceService.createSession(session);
     if (res.error || !res.data) {
+      if (isNetworkOrOfflineError(res.error)) {
+        const offlineSession = createLocalOfflineSession();
+        setClassSessions(prev => (prev.some(s => s.id === offlineSession.id) ? prev : [offlineSession, ...prev]));
+        return { success: true, data: offlineSession, id: offlineSession.id };
+      }
       return { success: false, error: res.error?.message || 'Failed to create class session in database.' };
     }
     const created = res.data;
@@ -2529,12 +2995,12 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return { success: true };
   };
 
-  // Core Attendance Submission - ATOMIC & CONFIRMED-ONLY
+  // Core Attendance Submission - ATOMIC & OFFLINE-RESILIENT
   const submitAttendance = async (
     classSessionId: string,
     records: { studentId: string; status: AttendanceStatus; remarks?: string }[],
     topicCovered?: string
-  ): Promise<{ success: boolean; error?: string }> => {
+  ): Promise<{ success: boolean; savedOffline?: boolean; error?: string }> => {
     const targetSession = classSessions.find(s => s.id === classSessionId);
     if (!targetSession) {
       return { success: false, error: 'Class session not found.' };
@@ -2598,9 +3064,112 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const dedupedRecords = Array.from(new Map(records.map(r => [r.studentId, r])).values());
     const facultyIdForDb = effectiveFacultyId || 'fac-1';
 
+    const saveOfflineAndApplyState = async (): Promise<{ success: boolean; savedOffline?: boolean; error?: string }> => {
+      const securityCheck = await securityShieldService.verifyAttendancePayload(
+        classSessionId,
+        dedupedRecords,
+        facultyIdForDb,
+        topicCovered,
+        actorRole
+      );
+      if (!securityCheck.isValid) {
+        return {
+          success: false,
+          error: `Anti-Hack Shield Blocked Request: ${securityCheck.reason}`
+        };
+      }
+
+      const markedAt = new Date().toISOString();
+      const updatedQueue = upsertOfflineAttendanceQueueItem({
+        localSessionId: classSessionId,
+        sessionSnapshot: targetSession,
+        records: dedupedRecords,
+        topicCovered,
+        facultyId: facultyIdForDb,
+        actorName,
+        actorRole,
+        markedAt
+      });
+      setPendingOfflineQueue(updatedQueue);
+
+      if (!isBrowserOnline()) {
+        setIsOnline(false);
+        setSyncStatus('OFFLINE');
+        setIsDbConnected(false);
+      }
+
+      setClassSessions(prev =>
+        prev.map(s => {
+          if (s.id === classSessionId) {
+            return {
+              ...s,
+              status: 'CONDUCTED',
+              attendanceSubmitted: true,
+              submittedTimestamp: markedAt,
+              topicCovered: topicCovered || s.topicCovered
+            };
+          }
+          return s;
+        })
+      );
+
+      const newAttendanceRecords: AttendanceRecord[] = dedupedRecords.map(r => ({
+        id: `att-${classSessionId}-${r.studentId}`,
+        classSessionId,
+        studentId: r.studentId,
+        status: r.status,
+        markedByFacultyId: facultyIdForDb,
+        markedTimestamp: markedAt,
+        remarks: r.remarks
+      }));
+
+      setAttendanceRecords(prev => {
+        const filtered = prev.filter(a => a.classSessionId !== classSessionId);
+        return [...filtered, ...newAttendanceRecords];
+      });
+
+      addAuditLog('SAVE_ATTENDANCE_OFFLINE', 'CLASS_SESSION', classSessionId, {
+        totalRecords: dedupedRecords.length,
+        presentCount: dedupedRecords.filter(r => r.status === 'PRESENT').length,
+        absentCount: dedupedRecords.filter(r => r.status === 'ABSENT').length,
+        dutyLeaveCount: dedupedRecords.filter(r => r.status === 'DUTY_LEAVE').length,
+        odCount: dedupedRecords.filter(r => r.status === 'OD').length,
+        cancelledCount: dedupedRecords.filter(r => r.status === 'CANCELLED').length,
+        markedAt
+      });
+
+      return { success: true, savedOffline: true };
+    };
+
+    if (!isBrowserOnline() || !isSupabaseConfigured) {
+      return await saveOfflineAndApplyState();
+    }
+
+    // If session was started offline but internet is now back, promote to real DB session first
+    let effectiveSessionId = classSessionId;
+    if (classSessionId.startsWith('offline-')) {
+      const { id: _ignoredLocalId, ...sessionWithoutId } = targetSession;
+      const createRes = await attendanceService.createSession({
+        ...sessionWithoutId,
+        status: 'CONDUCTED',
+        attendanceSubmitted: false
+      });
+
+      if (createRes.error || !createRes.data) {
+        if (isNetworkOrOfflineError(createRes.error)) {
+          return await saveOfflineAndApplyState();
+        }
+        return {
+          success: false,
+          error: createRes.error?.message || 'Could not sync offline session to Supabase.'
+        };
+      }
+      effectiveSessionId = createRes.data.id;
+    }
+
     // Submit to Supabase database (uses atomic RPC or safe transactional fallback)
     const dbRes = await attendanceService.submitSessionAttendance(
-      classSessionId,
+      effectiveSessionId,
       dedupedRecords,
       facultyIdForDb,
       topicCovered,
@@ -2609,6 +3178,9 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     );
 
     if (!dbRes.success) {
+      if (isNetworkOrOfflineError(dbRes.error)) {
+        return await saveOfflineAndApplyState();
+      }
       return {
         success: false,
         error: dbRes.error?.message || 'Attendance could not be saved to Supabase. Please retry.'
@@ -2617,26 +3189,36 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     const confirmedTimestamp = dbRes.submittedTimestamp || new Date().toISOString();
 
-    // 1. Update session status in local cache ONLY after confirmed write
-    setClassSessions(prev =>
-      prev.map(s => {
-        if (s.id === classSessionId) {
-          return {
-            ...s,
-            status: 'CONDUCTED',
-            attendanceSubmitted: true,
-            submittedTimestamp: confirmedTimestamp,
-            topicCovered: topicCovered || s.topicCovered
-          };
-        }
-        return s;
-      })
+    // Remove any previously queued offline item for this session if present
+    const matchingQueued = loadOfflineAttendanceQueue().filter(
+      q => q.localSessionId === classSessionId || q.localSessionId === effectiveSessionId
     );
+    if (matchingQueued.length > 0) {
+      let nextQ = loadOfflineAttendanceQueue();
+      matchingQueued.forEach(q => {
+        nextQ = removeOfflineAttendanceQueueItem(q.queueId);
+      });
+      setPendingOfflineQueue(nextQ);
+    }
+
+    // 1. Update session status in local cache ONLY after confirmed write
+    setClassSessions(prev => {
+      const baseSession: ClassSession = {
+        ...targetSession,
+        id: effectiveSessionId,
+        status: 'CONDUCTED',
+        attendanceSubmitted: true,
+        submittedTimestamp: confirmedTimestamp,
+        topicCovered: topicCovered || targetSession.topicCovered
+      };
+      const filtered = prev.filter(s => s.id !== classSessionId && s.id !== effectiveSessionId);
+      return [baseSession, ...filtered];
+    });
 
     // 2. Update attendance records in local cache (strict atomic upsert for this session)
     const newAttendanceRecords: AttendanceRecord[] = dedupedRecords.map(r => ({
-      id: `att-${classSessionId}-${r.studentId}`,
-      classSessionId,
+      id: `att-${effectiveSessionId}-${r.studentId}`,
+      classSessionId: effectiveSessionId,
       studentId: r.studentId,
       status: r.status,
       markedByFacultyId: facultyIdForDb,
@@ -2645,11 +3227,13 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }));
 
     setAttendanceRecords(prev => {
-      const filtered = prev.filter(a => a.classSessionId !== classSessionId);
+      const filtered = prev.filter(
+        a => a.classSessionId !== classSessionId && a.classSessionId !== effectiveSessionId
+      );
       return [...filtered, ...newAttendanceRecords];
     });
 
-    addAuditLog('SUBMIT_ATTENDANCE_CONFIRMED', 'CLASS_SESSION', classSessionId, {
+    addAuditLog('SUBMIT_ATTENDANCE_CONFIRMED', 'CLASS_SESSION', effectiveSessionId, {
       totalRecords: dedupedRecords.length,
       presentCount: dedupedRecords.filter(r => r.status === 'PRESENT').length,
       absentCount: dedupedRecords.filter(r => r.status === 'ABSENT').length,
@@ -2659,7 +3243,7 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       submittedAt: confirmedTimestamp
     });
 
-    return { success: true };
+    return { success: true, savedOffline: false };
   };
 
   // Attendance Correction Requests
@@ -3706,10 +4290,80 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
   };
 
+  // Precomputed O(1) lookup index for fast dual-policy attendance and roster queries
+  const dualAttendanceLookupIndex = useMemo(
+    () =>
+      buildDualAttendanceLookupIndex({
+        students,
+        departments,
+        courseCategories,
+        courses,
+        courseOfferings,
+        courseGroups,
+        faculty,
+        facultyAssignments,
+        studentCourseRegistrations,
+        timetablePeriods,
+        timetableEntries,
+        classSessions,
+        attendanceRecords,
+        specialAttendanceEvents,
+        specialAttendanceRecords
+      }),
+    [
+      students,
+      departments,
+      courseCategories,
+      courses,
+      courseOfferings,
+      courseGroups,
+      faculty,
+      facultyAssignments,
+      studentCourseRegistrations,
+      timetablePeriods,
+      timetableEntries,
+      classSessions,
+      attendanceRecords,
+      specialAttendanceEvents,
+      specialAttendanceRecords
+    ]
+  );
+
+  const registrationsByCourseGroupMap = useMemo(() => {
+    const map = new Map<string, StudentCourseRegistration[]>();
+    studentCourseRegistrations.forEach(r => {
+      const arr = map.get(r.courseGroupId);
+      if (arr) arr.push(r);
+      else map.set(r.courseGroupId, [r]);
+    });
+    return map;
+  }, [studentCourseRegistrations]);
+
   // Analytical Calculation for Student FYUGP Dual Attendance (Department Policy Aware)
-  const getStudentAttendanceSummary = (studentId: string): DualAttendanceSummary => {
-    return calculateStudentDualAttendance({
-      studentId,
+  const getStudentAttendanceSummary = useCallback(
+    (studentId: string): DualAttendanceSummary => {
+      return calculateStudentDualAttendance({
+        studentId,
+        students,
+        departments,
+        settings,
+        courseCategories,
+        courses,
+        courseOfferings,
+        courseGroups,
+        faculty,
+        facultyAssignments,
+        studentCourseRegistrations,
+        timetablePeriods,
+        timetableEntries,
+        classSessions,
+        attendanceRecords,
+        specialAttendanceEvents,
+        specialAttendanceRecords,
+        precomputedIndex: dualAttendanceLookupIndex
+      });
+    },
+    [
       students,
       departments,
       settings,
@@ -3725,68 +4379,75 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       classSessions,
       attendanceRecords,
       specialAttendanceEvents,
-      specialAttendanceRecords
-    });
-  };
+      specialAttendanceRecords,
+      dualAttendanceLookupIndex
+    ]
+  );
 
   // Helper: Retrieve all registered students for a Course Group (demonstrating cross-major cohort)
-  const getCourseGroupRegisteredStudents = (courseGroupId: string) => {
-    const regs = studentCourseRegistrations.filter(r => r.courseGroupId === courseGroupId);
-    return regs
-      .map(reg => {
-        const student = students.find(s => s.id === reg.studentId);
-        if (!student) return null;
-        const category = courseCategories.find(c => c.id === reg.courseCategoryId);
-        return {
-          ...student,
-          registrationCategory: category
-        };
-      })
-      .filter((s): s is NonNullable<typeof s> => s !== null);
-  };
+  const getCourseGroupRegisteredStudents = useCallback(
+    (courseGroupId: string) => {
+      const regs = registrationsByCourseGroupMap.get(courseGroupId) || [];
+      return regs
+        .map(reg => {
+          const student = dualAttendanceLookupIndex.studentMap.get(reg.studentId);
+          if (!student) return null;
+          const category = dualAttendanceLookupIndex.categoryMap.get(reg.courseCategoryId);
+          return {
+            ...student,
+            registrationCategory: category
+          };
+        })
+        .filter((s): s is NonNullable<typeof s> => s !== null);
+    },
+    [registrationsByCourseGroupMap, dualAttendanceLookupIndex]
+  );
 
   // Helper: Detect Pending Attendance Sessions
-  const getPendingAttendanceSessions = (facultyId?: string, departmentId?: string) => {
-    const unsubmitted = classSessions.filter(sess => {
-      if (sess.attendanceSubmitted) return false;
-      if (sess.status === 'CANCELLED') return false;
-      if (facultyId && sess.facultyId !== facultyId && sess.substituteFacultyId !== facultyId) return false;
-      if (departmentId && departmentId !== 'ALL') {
-        const offering = courseOfferings.find(o => o.id === sess.courseOfferingId);
-        if (offering?.departmentId !== departmentId) return false;
-      }
-      return true;
-    });
-
-    const today = new Date().toISOString().split('T')[0];
-    const scheduled = getDailyScheduledClasses(today, facultyId, departmentId);
-    const uninstantiated = scheduled
-      .filter(c => c.isPending && !c.session && c.timetableEntry)
-      .map(c => {
-        const entry = c.timetableEntry!;
-        const synthetic: ClassSession = {
-          id: `entry-${entry.id}-${today}`,
-          courseOfferingId: entry.courseOfferingId,
-          courseGroupId: entry.courseGroupId,
-          facultyId: entry.facultyId,
-          substituteFacultyId: c.substituteFaculty?.id,
-          timetableEntryId: entry.id,
-          sessionSource: 'TIMETABLE',
-          room: c.room,
-          date: today,
-          periodId: entry.periodId,
-          startTime: c.period?.startTime || '09:30',
-          endTime: c.period?.endTime || '10:30',
-          topicCovered: '',
-          sessionType: c.substituteFaculty ? 'SUBSTITUTE' : 'REGULAR',
-          status: 'SCHEDULED',
-          attendanceSubmitted: false
-        };
-        return synthetic;
+  const getPendingAttendanceSessions = useCallback(
+    (facultyId?: string, departmentId?: string) => {
+      const unsubmitted = classSessions.filter(sess => {
+        if (sess.attendanceSubmitted) return false;
+        if (sess.status === 'CANCELLED') return false;
+        if (facultyId && sess.facultyId !== facultyId && sess.substituteFacultyId !== facultyId) return false;
+        if (departmentId && departmentId !== 'ALL') {
+          const offering = dualAttendanceLookupIndex.offeringMap.get(sess.courseOfferingId);
+          if (offering?.departmentId !== departmentId) return false;
+        }
+        return true;
       });
 
-    return [...unsubmitted, ...uninstantiated];
-  };
+      const today = new Date().toISOString().split('T')[0];
+      const scheduled = getDailyScheduledClasses(today, facultyId, departmentId);
+      const uninstantiated = scheduled
+        .filter(c => c.isPending && !c.session && c.timetableEntry)
+        .map(c => {
+          const entry = c.timetableEntry!;
+          const synthetic: ClassSession = {
+            id: `entry-${entry.id}-${today}`,
+            courseOfferingId: entry.courseOfferingId,
+            courseGroupId: entry.courseGroupId,
+            facultyId: entry.facultyId,
+            substituteFacultyId: c.substituteFaculty?.id,
+            timetableEntryId: entry.id,
+            sessionSource: 'TIMETABLE',
+            room: c.room,
+            date: today,
+            periodId: entry.periodId,
+            startTime: c.period?.startTime || '09:30',
+            endTime: c.period?.endTime || '10:30',
+            topicCovered: '',
+            sessionType: c.substituteFaculty ? 'SUBSTITUTE' : 'REGULAR',
+            status: 'SCHEDULED',
+            attendanceSubmitted: false
+          };
+          return synthetic;
+        });
+
+      return [...unsubmitted, ...uninstantiated];
+    },
+    [classSessions, dualAttendanceLookupIndex, getDailyScheduledClasses]
+  );
 
   // Helper: Export full attendance report to CSV (supports optional department / student scoping)
   const exportAttendanceReportToCsv = (
@@ -3871,12 +4532,37 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const resetToDefaultData = async (wipeSupabaseTestData = false) => {
+  const resetToDefaultData = async (
+    wipeSupabaseTestData = false,
+    resetPassword = ''
+  ): Promise<{ success: boolean; error?: string }> => {
     if (activeRole !== 'SUPER_ADMIN') {
-      console.warn('Unauthorized system reset attempt blocked.');
-      return;
+      return { success: false, error: 'Access Denied: Only Super Administrator can reset system data.' };
     }
-    // 1. Wipe all local storage keys completely
+
+    const cleanResetPassword = (resetPassword || '').trim();
+    if (!cleanResetPassword) {
+      return { success: false, error: 'Reset authorization password is required.' };
+    }
+
+    if (!isSupabaseConfigured || !supabase) {
+      return { success: false, error: 'Supabase connection is required to verify the reset authorization password.' };
+    }
+
+    const { data, error } = await supabase.rpc('admin_reset_test_data', {
+      p_reset_password: cleanResetPassword,
+      p_wipe_remote: wipeSupabaseTestData
+    });
+
+    if (error || !data?.success) {
+      return {
+        success: false,
+        error: data?.error || error?.message || 'Reset authorization password verification failed.'
+      };
+    }
+
+    // 1. Wipe pending idle writes & local storage cache keys
+    cancelAllPendingStorageWrites(STORAGE_PREFIX);
     try {
       localStorage.clear();
     } catch (e) {
@@ -3919,131 +4605,170 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setFacultyAssignmentHistory(initialFacultyAssignmentHistory);
     setDailyScheduleOverrides(initialDailyScheduleOverrides);
 
-    // 4. If requested, also attempt to purge test attendance records & sessions from Supabase
-    if (wipeSupabaseTestData) {
-      try {
-        await Promise.allSettled([
-          supabase.from('attendance_records').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
-          supabase.from('attendance_correction_requests').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
-          supabase.from('class_sessions').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
-          supabase.from('special_attendance_records').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
-          supabase.from('special_attendance_events').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
-          supabase.from('student_leave_requests').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
-          supabase.from('student_certificate_requests').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
-          supabase.from('daily_schedule_overrides').delete().neq('id', '00000000-0000-0000-0000-000000000000')
-        ]);
-      } catch (err) {
-        console.warn('Supabase test data wipe notice (handled):', err);
-      }
+    // 4. Re-sync fresh state from Supabase (catalog stays intact; wiped tables stay clean)
+    try {
+      await syncWithDatabase();
+    } catch {
+      // ignore background refresh error
     }
 
-    console.info('System data reset to pristine state completed successfully.');
+    return { success: true };
   };
 
+  const contextValue = useMemo<CollegeDataContextType>(
+    () => ({
+      isDbConnected,
+      isOnline,
+      syncStatus,
+      domainHealth,
+      lastSyncTimestamp,
+      pendingOfflineAttendanceCount: pendingOfflineQueue.length,
+      pendingOfflineSessionIds,
+      isSyncingOfflineAttendance,
+      syncPendingOfflineAttendance,
+      syncWithDatabase,
+      settings,
+      updateSettings,
+      departments,
+      addDepartment,
+      updateDepartment,
+      toggleDepartmentStatus,
+      programmes,
+      addProgramme,
+      updateProgramme,
+      toggleProgrammeStatus,
+      academicYears,
+      admissionBatches,
+      updateAdmissionBatch,
+      semesters,
+      courseCategories,
+      addCourseCategory,
+      updateCourseCategory,
+      courses,
+      addCourse,
+      updateCourse,
+      deleteCourse,
+      courseOfferings,
+      addCourseOffering,
+      updateCourseOffering,
+      courseGroups,
+      addCourseGroup,
+      updateCourseGroup,
+      students,
+      addStudent,
+      updateStudent,
+      deleteStudent,
+      semesterEnrollments,
+      studentCourseRegistrations,
+      registerStudentForCourse,
+      bulkRegisterStudents,
+      removeStudentCourseRegistration,
+      faculty,
+      addFaculty,
+      updateFaculty,
+      deleteFaculty,
+      facultyAssignments,
+      assignFacultyToCourse,
+      deleteFacultyAssignment,
+      facultySubjectRequests,
+      facultyAssignmentHistory,
+      submitFacultySubjectRequest,
+      reviewFacultySubjectRequest,
+      reassignFacultySubject,
+      mapProvisionalCourse,
+      inviteOrEnrollTeacher,
+      timetablePeriods,
+      updateTimetablePeriods,
+      timetableEntries,
+      addTimetableEntry,
+      updateTimetableEntry,
+      deleteTimetableEntry,
+      classSessions,
+      addClassSession,
+      updateClassSession,
+      attendanceRecords,
+      submitAttendance,
+      correctionRequests,
+      submitCorrectionRequest,
+      reviewCorrectionRequest,
+      substituteAssignments,
+      assignSubstitute,
+      dailyScheduleOverrides,
+      classTutorAssignments,
+      getOrCreateSessionForTimetableEntry,
+      getDailyScheduledClasses,
+      createScheduleOverride,
+      cancelScheduledClass,
+      createExtraClass,
+      submitBatchCorrectionRequest,
+      reviewCorrectionBatch,
+      getClassTutorCohort,
+      announcements,
+      addAnnouncement,
+      deleteAnnouncement,
+      notifications,
+      markNotificationAsRead,
+      markAllNotificationsAsRead,
+      auditLogs,
+      addAuditLog,
+      specialAttendanceEvents,
+      specialAttendanceRecords,
+      createSpecialAttendanceEvent,
+      updateSpecialAttendanceStatus,
+      deleteSpecialAttendanceEvent,
+      getStudentAttendanceSummary,
+      getCourseGroupRegisteredStudents,
+      getPendingAttendanceSessions,
+      exportAttendanceReportToCsv,
+      resetToDefaultData
+    }),
+    [
+      isDbConnected,
+      isOnline,
+      syncStatus,
+      domainHealth,
+      lastSyncTimestamp,
+      pendingOfflineQueue.length,
+      pendingOfflineSessionIds,
+      isSyncingOfflineAttendance,
+      settings,
+      departments,
+      programmes,
+      academicYears,
+      admissionBatches,
+      semesters,
+      courseCategories,
+      courses,
+      courseOfferings,
+      courseGroups,
+      students,
+      semesterEnrollments,
+      studentCourseRegistrations,
+      faculty,
+      facultyAssignments,
+      facultySubjectRequests,
+      facultyAssignmentHistory,
+      timetablePeriods,
+      timetableEntries,
+      classSessions,
+      attendanceRecords,
+      correctionRequests,
+      substituteAssignments,
+      dailyScheduleOverrides,
+      classTutorAssignments,
+      announcements,
+      notifications,
+      auditLogs,
+      specialAttendanceEvents,
+      specialAttendanceRecords,
+      getStudentAttendanceSummary,
+      getCourseGroupRegisteredStudents,
+      getPendingAttendanceSessions
+    ]
+  );
+
   return (
-    <CollegeDataContext.Provider
-      value={{
-        isDbConnected,
-        syncStatus,
-        domainHealth,
-        lastSyncTimestamp,
-        syncWithDatabase,
-        settings,
-        updateSettings,
-        departments,
-        addDepartment,
-        updateDepartment,
-        toggleDepartmentStatus,
-        programmes,
-        addProgramme,
-        updateProgramme,
-        toggleProgrammeStatus,
-        academicYears,
-        admissionBatches,
-        updateAdmissionBatch,
-        semesters,
-        courseCategories,
-        addCourseCategory,
-        updateCourseCategory,
-        courses,
-        addCourse,
-        updateCourse,
-        deleteCourse,
-        courseOfferings,
-        addCourseOffering,
-        updateCourseOffering,
-        courseGroups,
-        addCourseGroup,
-        updateCourseGroup,
-        students,
-        addStudent,
-        updateStudent,
-        deleteStudent,
-        semesterEnrollments,
-        studentCourseRegistrations,
-        registerStudentForCourse,
-        bulkRegisterStudents,
-        removeStudentCourseRegistration,
-        faculty,
-        addFaculty,
-        updateFaculty,
-        deleteFaculty,
-        facultyAssignments,
-        assignFacultyToCourse,
-        deleteFacultyAssignment,
-        facultySubjectRequests,
-        facultyAssignmentHistory,
-        submitFacultySubjectRequest,
-        reviewFacultySubjectRequest,
-        reassignFacultySubject,
-        mapProvisionalCourse,
-        inviteOrEnrollTeacher,
-        timetablePeriods,
-        updateTimetablePeriods,
-        timetableEntries,
-        addTimetableEntry,
-        updateTimetableEntry,
-        deleteTimetableEntry,
-        classSessions,
-        addClassSession,
-        updateClassSession,
-        attendanceRecords,
-        submitAttendance,
-        correctionRequests,
-        submitCorrectionRequest,
-        reviewCorrectionRequest,
-        substituteAssignments,
-        assignSubstitute,
-        dailyScheduleOverrides,
-        classTutorAssignments,
-        getOrCreateSessionForTimetableEntry,
-        getDailyScheduledClasses,
-        createScheduleOverride,
-        cancelScheduledClass,
-        createExtraClass,
-        submitBatchCorrectionRequest,
-        reviewCorrectionBatch,
-        getClassTutorCohort,
-        announcements,
-        addAnnouncement,
-        deleteAnnouncement,
-        notifications,
-        markNotificationAsRead,
-        markAllNotificationsAsRead,
-        auditLogs,
-        addAuditLog,
-        specialAttendanceEvents,
-        specialAttendanceRecords,
-        createSpecialAttendanceEvent,
-        updateSpecialAttendanceStatus,
-        deleteSpecialAttendanceEvent,
-        getStudentAttendanceSummary,
-        getCourseGroupRegisteredStudents,
-        getPendingAttendanceSessions,
-        exportAttendanceReportToCsv,
-        resetToDefaultData
-      }}
-    >
+    <CollegeDataContext.Provider value={contextValue}>
       {children}
     </CollegeDataContext.Provider>
   );

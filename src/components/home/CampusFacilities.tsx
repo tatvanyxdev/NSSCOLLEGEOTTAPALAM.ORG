@@ -101,7 +101,7 @@ export const CampusFacilities: React.FC = () => {
 
             {/* Top Badge */}
             <div className="absolute top-3 left-3 sm:top-5 sm:left-5 flex items-center gap-2 pointer-events-none">
-              <span className="px-3 py-1 bg-slate-950/85 backdrop-blur-md rounded-xl text-xs font-bold text-amber-300 border border-amber-400/30 flex items-center gap-1.5 shadow-sm">
+              <span className="px-3 py-1 bg-slate-950/90 rounded-xl text-xs font-bold text-amber-300 border border-amber-400/30 flex items-center gap-1.5 shadow-sm">
                 <Trees className="w-3.5 h-3.5" />
                 <span>41-Acre Scenic Green Campus</span>
               </span>
@@ -109,7 +109,7 @@ export const CampusFacilities: React.FC = () => {
 
             {/* Bottom Caption & High-Res Action */}
             <div className="absolute bottom-3 left-3 right-3 sm:bottom-6 sm:left-6 sm:right-6 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-              <div className="bg-slate-950/85 backdrop-blur-md p-3 sm:p-4 rounded-xl sm:rounded-2xl border border-white/10 max-w-xl">
+              <div className="bg-slate-950/95 p-3 sm:p-4 rounded-xl sm:rounded-2xl border border-white/10 max-w-xl">
                 <h3 className="text-sm sm:text-lg font-black text-white">
                   NSS College Ottapalam Main Campus
                 </h3>

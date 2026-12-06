@@ -760,6 +760,7 @@ CREATE TABLE IF NOT EXISTS public.system_security_state (
 INSERT INTO public.system_security_state (id, is_paused, security_level)
 VALUES (1, false, 'HIGH_SHIELD')
 ON CONFLICT (id) DO NOTHING;
+ALTER TABLE public.system_security_state ADD COLUMN IF NOT EXISTS reset_password_hash TEXT;
 
 CREATE TABLE IF NOT EXISTS public.security_quarantined_devices (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -2266,6 +2267,108 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.admin_reset_test_data(
+  p_reset_password TEXT,
+  p_wipe_remote BOOLEAN DEFAULT true
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_session_id UUID := NULL;
+  v_profile_id UUID := NULL;
+  v_active_role TEXT := NULL;
+  v_roles TEXT[] := ARRAY[]::TEXT[];
+  v_rate_key TEXT;
+  v_locked_until TIMESTAMPTZ := NULL;
+  v_new_attempts INT := 0;
+  v_reset_hash TEXT := NULL;
+BEGIN
+  SELECT session_id, profile_id, active_role, roles
+  INTO v_session_id, v_profile_id, v_active_role, v_roles
+  FROM public.get_active_erp_session() LIMIT 1;
+
+  IF v_profile_id IS NULL OR NOT ('SUPER_ADMIN' = ANY(v_roles) AND COALESCE(v_active_role, '') = 'SUPER_ADMIN') THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Access Denied: Active Super Administrator session required.');
+  END IF;
+
+  IF p_reset_password IS NULL OR TRIM(p_reset_password) = '' THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Reset authorization password is required.');
+  END IF;
+
+  v_rate_key := 'DATA_RESET:' || v_profile_id::text;
+  SELECT locked_until INTO v_locked_until FROM public.security_rate_limits WHERE key = v_rate_key;
+  IF v_locked_until IS NOT NULL AND v_locked_until > timezone('utc'::text, now()) THEN
+    RETURN jsonb_build_object('success', false, 'locked', true, 'error', 'Too many incorrect reset password attempts. Reset locked for 15 minutes.');
+  END IF;
+
+  SELECT reset_password_hash INTO v_reset_hash FROM public.system_security_state WHERE id = 1;
+  IF v_reset_hash IS NULL THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Reset authorization password is not configured in Supabase yet. Run the setup SQL first.');
+  END IF;
+
+  IF crypt(TRIM(p_reset_password), v_reset_hash) <> v_reset_hash THEN
+    INSERT INTO public.security_rate_limits (key, failed_attempts, window_started_at, locked_until, updated_at)
+    VALUES (v_rate_key, 1, timezone('utc'::text, now()), NULL, timezone('utc'::text, now()))
+    ON CONFLICT (key) DO UPDATE
+    SET failed_attempts = CASE
+          WHEN public.security_rate_limits.window_started_at < timezone('utc'::text, now()) - interval '15 minutes' THEN 1
+          ELSE public.security_rate_limits.failed_attempts + 1
+        END,
+        window_started_at = CASE
+          WHEN public.security_rate_limits.window_started_at < timezone('utc'::text, now()) - interval '15 minutes' THEN timezone('utc'::text, now())
+          ELSE public.security_rate_limits.window_started_at
+        END,
+        locked_until = CASE
+          WHEN (
+            CASE
+              WHEN public.security_rate_limits.window_started_at < timezone('utc'::text, now()) - interval '15 minutes' THEN 1
+              ELSE public.security_rate_limits.failed_attempts + 1
+            END
+          ) >= 5 THEN timezone('utc'::text, now()) + interval '15 minutes'
+          ELSE NULL
+        END,
+        updated_at = timezone('utc'::text, now())
+    RETURNING failed_attempts INTO v_new_attempts;
+
+    IF COALESCE(v_new_attempts, 0) >= 5 THEN
+      INSERT INTO public.security_incidents (event_type, severity, description, actor_profile_id, actor_role)
+      VALUES ('DATA_RESET_LOCKOUT', 'HIGH', '5+ incorrect reset authorization password attempts triggered 15-minute lockout.', v_profile_id, v_active_role);
+    END IF;
+
+    RETURN jsonb_build_object('success', false, 'error', 'Incorrect reset authorization password.');
+  END IF;
+
+  DELETE FROM public.security_rate_limits WHERE key = v_rate_key;
+
+  IF COALESCE(p_wipe_remote, true) THEN
+    DELETE FROM public.attendance_records WHERE id IS NOT NULL;
+    DELETE FROM public.attendance_correction_requests WHERE id IS NOT NULL;
+    DELETE FROM public.class_sessions WHERE id IS NOT NULL;
+    DELETE FROM public.special_attendance_records WHERE id IS NOT NULL;
+    DELETE FROM public.special_attendance_events WHERE id IS NOT NULL;
+    DELETE FROM public.student_leave_requests WHERE id IS NOT NULL;
+    DELETE FROM public.student_certificate_requests WHERE id IS NOT NULL;
+    DELETE FROM public.daily_schedule_overrides WHERE id IS NOT NULL;
+  END IF;
+
+  INSERT INTO public.audit_logs (actor_id, actor_name, actor_role, action, entity_type, entity_id, details)
+  VALUES (
+    v_profile_id::text,
+    COALESCE(v_active_role, 'SUPER_ADMIN'),
+    v_active_role,
+    'SYSTEM_DATA_RESET',
+    'system_security_state',
+    '1',
+    jsonb_build_object('wiped_remote', COALESCE(p_wipe_remote, true))
+  );
+
+  RETURN jsonb_build_object('success', true, 'wiped_remote', COALESCE(p_wipe_remote, true));
+END;
+$$;
+
 -- ==============================================================================
 -- 9. ATOMIC BUSINESS LOGIC TRIGGERS (PRIVILEGE ESCALATION & APPROVAL GUARDS)
 -- ==============================================================================
@@ -2306,15 +2409,40 @@ FOR EACH ROW
 EXECUTE FUNCTION public.trg_protect_student_privileged_fields();
 
 -- 9.2 Prevent self role-elevation or HOD cross-department/executive elevation on faculty
+-- Also normalizes roles and allows trusted SQL Editor / role-sync triggers.
 CREATE OR REPLACE FUNCTION public.trg_protect_faculty_roles()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
+DECLARE
+  v_is_sql_admin BOOLEAN := (
+    (
+      session_user IN ('postgres', 'supabase_admin')
+      AND auth.uid() IS NULL
+      AND NULLIF(TRIM(COALESCE(public.get_erp_request_header('x-erp-session-token'), '')), '') IS NULL
+    )
+    OR current_setting('role', true) = 'service_role'
+    OR (pg_trigger_depth() > 1 AND current_setting('app.syncing_faculty_role', true) = 'true')
+  );
 BEGIN
-  -- If not SUPER_ADMIN or PRINCIPAL, block changing roles, status, or promoting to SUPER_ADMIN / PRINCIPAL
-  IF NOT public.is_erp_executive() THEN
+  -- Normalize incoming roles to distinct uppercase values; default to TEACHER if empty
+  IF NEW.roles IS NULL OR array_length(NEW.roles, 1) IS NULL THEN
+    NEW.roles := ARRAY['TEACHER']::TEXT[];
+  ELSE
+    SELECT COALESCE(array_agg(DISTINCT UPPER(TRIM(r))), ARRAY['TEACHER']::TEXT[])
+    INTO NEW.roles
+    FROM unnest(NEW.roles) AS r
+    WHERE TRIM(COALESCE(r, '')) <> '';
+
+    IF NEW.roles IS NULL OR array_length(NEW.roles, 1) IS NULL THEN
+      NEW.roles := ARRAY['TEACHER']::TEXT[];
+    END IF;
+  END IF;
+
+  -- If not SUPER_ADMIN, PRINCIPAL, or trusted SQL admin, block unauthorized role changes
+  IF NOT (v_is_sql_admin OR public.is_erp_executive()) THEN
     IF public.has_erp_role('HOD') THEN
       IF 'SUPER_ADMIN' = ANY(COALESCE(NEW.roles, '{}')) OR 'PRINCIPAL' = ANY(COALESCE(NEW.roles, '{}')) THEN
         RAISE EXCEPTION 'Access Denied: Only Super Admin or Principal can assign executive roles.';
@@ -2342,6 +2470,78 @@ CREATE TRIGGER trg_protect_faculty_roles_trigger
 BEFORE INSERT OR UPDATE ON public.faculty
 FOR EACH ROW
 EXECUTE FUNCTION public.trg_protect_faculty_roles();
+
+-- Automatically keep HOD role synced on public.faculty when departments.hod_faculty_id changes
+CREATE OR REPLACE FUNCTION public.trg_sync_department_hod_role()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  PERFORM set_config('app.syncing_faculty_role', 'true', true);
+
+  IF NEW.hod_faculty_id IS NOT NULL THEN
+    UPDATE public.faculty
+    SET roles = (
+      SELECT array_agg(DISTINCT r)
+      FROM unnest(COALESCE(roles, ARRAY['TEACHER']::TEXT[]) || ARRAY['HOD', 'TEACHER']::TEXT[]) AS r
+    )
+    WHERE id = NEW.hod_faculty_id;
+  END IF;
+
+  IF TG_OP = 'UPDATE' AND OLD.hod_faculty_id IS NOT NULL AND OLD.hod_faculty_id IS DISTINCT FROM NEW.hod_faculty_id THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM public.departments
+      WHERE id <> NEW.id AND hod_faculty_id = OLD.hod_faculty_id
+    ) THEN
+      UPDATE public.faculty
+      SET roles = COALESCE(
+        NULLIF(array_remove(COALESCE(roles, ARRAY['TEACHER']::TEXT[]), 'HOD'), '{}'),
+        ARRAY['TEACHER']::TEXT[]
+      )
+      WHERE id = OLD.hod_faculty_id;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_sync_department_hod_role_trigger ON public.departments;
+CREATE TRIGGER trg_sync_department_hod_role_trigger
+AFTER INSERT OR UPDATE OF hod_faculty_id ON public.departments
+FOR EACH ROW
+EXECUTE FUNCTION public.trg_sync_department_hod_role();
+
+-- Automatically keep CLASS_TUTOR role synced on public.faculty when class_tutor_assignments change
+CREATE OR REPLACE FUNCTION public.trg_sync_class_tutor_role()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  PERFORM set_config('app.syncing_faculty_role', 'true', true);
+
+  IF TG_OP IN ('INSERT', 'UPDATE') AND NEW.faculty_id IS NOT NULL AND COALESCE(NEW.is_active, true) = true THEN
+    UPDATE public.faculty
+    SET roles = (
+      SELECT array_agg(DISTINCT r)
+      FROM unnest(COALESCE(roles, ARRAY['TEACHER']::TEXT[]) || ARRAY['CLASS_TUTOR', 'TEACHER']::TEXT[]) AS r
+    )
+    WHERE id = NEW.faculty_id;
+  END IF;
+
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_sync_class_tutor_role_trigger ON public.class_tutor_assignments;
+CREATE TRIGGER trg_sync_class_tutor_role_trigger
+AFTER INSERT OR UPDATE ON public.class_tutor_assignments
+FOR EACH ROW
+EXECUTE FUNCTION public.trg_sync_class_tutor_role();
 
 -- 9.3 Enforce role authority on Special Attendance approval & Correction approval
 CREATE OR REPLACE FUNCTION public.trg_guard_special_attendance_approval()
@@ -2788,6 +2988,7 @@ GRANT EXECUTE ON FUNCTION public.get_security_dashboard_state(TEXT) TO anon, aut
 GRANT EXECUTE ON FUNCTION public.report_security_incident(TEXT, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_set_system_pause(BOOLEAN, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_unquarantine_device(TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_reset_test_data(TEXT, BOOLEAN) TO anon, authenticated;
 
 -- 14. RELOAD POSTGREST SCHEMA CACHE
 NOTIFY pgrst, 'reload schema';

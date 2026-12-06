@@ -88,7 +88,8 @@ export const attendanceService = {
     facultyId: string,
     topicCovered?: string,
     actorName?: string,
-    actorRole?: string
+    actorRole?: string,
+    options?: { isOfflineSync?: boolean; markedTimestamp?: string }
   ): Promise<{ success: boolean; error: Error | null; submittedTimestamp?: string }> {
     try {
       // Security Layer: Verify payload and rate limits before touching database
@@ -97,7 +98,8 @@ export const attendanceService = {
         records,
         facultyId,
         topicCovered,
-        actorRole
+        actorRole,
+        Boolean(options?.isOfflineSync)
       );
 
       if (!securityCheck.isValid) {
@@ -141,12 +143,12 @@ export const attendanceService = {
         return {
           success: true,
           error: null,
-          submittedTimestamp: (rpcData as any).submitted_at || new Date().toISOString()
+          submittedTimestamp: options?.markedTimestamp || (rpcData as any).submitted_at || new Date().toISOString()
         };
       }
 
       // Fall back to 2-step write
-      const serverTimestamp = new Date().toISOString();
+      const serverTimestamp = options?.markedTimestamp || new Date().toISOString();
       const mappedRecords = [];
       for (const r of records) {
         const verifiedStuId = await safeStudentId(r.studentId);

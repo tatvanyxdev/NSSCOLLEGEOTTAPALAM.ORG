@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { can } from '../../config/permissions';
 import { Modal, Badge } from '../common/UIComponents';
 import { ConfirmDialog } from '../common/ConfirmDialog';
-import { Student } from '../../types';
+import { PaginationBar } from '../common/PaginationBar';
+import { Department, Programme, Student } from '../../types';
 import { DigitalIdModal } from '../student/DigitalIdModal';
 import { AttendanceCalculatorModal } from '../student/AttendanceCalculatorModal';
 import { StudentIndividualProfileView } from './StudentIndividualProfileView';
@@ -18,6 +19,7 @@ import {
   formatDobForInput,
   formatDobForDisplay
 } from '../../utils/credentialValidation';
+import { findDuplicateStudent } from '../../utils/studentDuplicateCheck';
 import {
   Users,
   Plus,
@@ -104,6 +106,10 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
   const [sortBy, setSortBy] = useState<'department' | 'classYear' | 'semester' | 'name' | 'rollNumber' | 'regNumber'>('department');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const PAGE_SIZE = 50;
+  const [page, setPage] = useState(1);
+  const [showAllStudents, setShowAllStudents] = useState(false);
 
   // Modals & Deletion State
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -149,6 +155,26 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
   const usernameRules = checkCredentialRules(username);
   const passwordRules = checkCredentialRules(password);
 
+  const liveDuplicateMatch = useMemo(() => {
+    if (!isAddOpen) return null;
+    return findDuplicateStudent(
+      {
+        universityRegisterNumber: universityRegNo,
+        mobileNumber,
+        email
+      },
+      students,
+      editingStudent?.id
+    );
+  }, [
+    isAddOpen,
+    universityRegNo,
+    mobileNumber,
+    email,
+    students,
+    editingStudent?.id
+  ]);
+
   // Compute assigned student IDs for scoped teaching roles
   const isAssignedFacultyScoped = ['TEACHER', 'CLASS_TUTOR', 'COURSE_COORDINATOR'].includes(activeRole);
   const assignedStudentIds = React.useMemo(() => {
@@ -187,7 +213,12 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
     getClassTutorCohort
   ]);
 
+  const deptMap = useMemo(() => new Map<string, Department>(departments.map(d => [d.id, d])), [departments]);
+  const progMap = useMemo(() => new Map<string, Programme>(programmes.map(p => [p.id, p])), [programmes]);
+  const selectedStudentIdSet = useMemo(() => new Set(selectedStudentIds), [selectedStudentIds]);
+
   const filteredStudents = React.useMemo(() => {
+    const q = deferredSearchQuery.toLowerCase().trim();
     const filtered = students.filter(s => {
       if (activeRole === 'HOD') {
         if (!hodDeptId || s.homeDepartmentId !== hodDeptId) return false;
@@ -199,7 +230,6 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
       const matchesDept = filterDept === 'ALL' || s.homeDepartmentId === filterDept;
       const matchesYear = filterYear === 'ALL' || String(year) === filterYear;
       const matchesSem = filterSem === 'ALL' || s.currentSemester.toString() === filterSem;
-      const q = searchQuery.toLowerCase().trim();
       const matchesSearch =
         !q ||
         s.fullName.toLowerCase().includes(q) ||
@@ -214,7 +244,7 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
     });
 
     const factor = sortDir === 'asc' ? 1 : -1;
-    const getDeptName = (s: Student) => departments.find(d => d.id === s.homeDepartmentId)?.name || 'Unassigned';
+    const getDeptName = (s: Student) => deptMap.get(s.homeDepartmentId)?.name || 'Unassigned';
     const getYear = (s: Student) => s.yearOfStudy || Math.ceil((s.currentSemester || 1) / 2);
 
     return [...filtered].sort((a, b) => {
@@ -263,12 +293,22 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
     filterDept,
     filterYear,
     filterSem,
-    searchQuery,
+    deferredSearchQuery,
     canViewPortalCredentials,
     sortBy,
     sortDir,
-    departments
+    deptMap
   ]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [filterDept, filterYear, filterSem, deferredSearchQuery, sortBy, sortDir]);
+
+  const paginatedStudents = useMemo(() => {
+    if (showAllStudents) return filteredStudents;
+    const start = (page - 1) * PAGE_SIZE;
+    return filteredStudents.slice(start, start + PAGE_SIZE);
+  }, [filteredStudents, page, showAllStudents]);
 
   const handleSemesterChange = (sem: number) => {
     setCurrentSemester(sem);
@@ -397,40 +437,22 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
       return;
     }
 
-    // Duplicate Checks
+    // Duplicate Checks (University Register Number, Mobile Number, Email ID only)
     const cleanRegNo = universityRegNo.trim().toUpperCase();
-    const duplicateRegNo = students.find(
-      s => (!editingStudent || s.id !== editingStudent.id) &&
-           s.universityRegisterNumber?.toUpperCase() === cleanRegNo
-    );
-    if (duplicateRegNo) {
-      setFormError(`University Register Number "${cleanRegNo}" is already registered to student "${duplicateRegNo.fullName}". Duplicate enrollment is prohibited.`);
-      return;
-    }
-
-    const cleanAdmNo = admissionNumber.trim().toUpperCase();
-    if (cleanAdmNo) {
-      const duplicateAdmNo = students.find(
-        s => (!editingStudent || s.id !== editingStudent.id) &&
-             s.admissionNumber?.toUpperCase() === cleanAdmNo
-      );
-      if (duplicateAdmNo) {
-        setFormError(`Admission Number "${cleanAdmNo}" is already assigned to student "${duplicateAdmNo.fullName}".`);
-        return;
-      }
-    }
-
-    const cleanEmail = email.trim().toLowerCase();
-    const duplicateEmail = students.find(
-      s => (!editingStudent || s.id !== editingStudent.id) &&
-           s.email?.toLowerCase() === cleanEmail
-    );
-    if (duplicateEmail) {
-      setFormError(`Email address "${cleanEmail}" is already registered to "${duplicateEmail.fullName}".`);
-      return;
-    }
-
     const finalUsername = username.trim() ? username.trim().toUpperCase() : cleanRegNo;
+    const duplicateMatch = findDuplicateStudent(
+      {
+        universityRegisterNumber: cleanRegNo,
+        mobileNumber,
+        email
+      },
+      students,
+      editingStudent?.id
+    );
+    if (duplicateMatch) {
+      setFormError(duplicateMatch.message);
+      return;
+    }
     let finalPassword = password.trim();
     if (!editingStudent && !finalPassword) {
       finalPassword = generateDefaultStudentPassword(dateOfBirth, mobileNumber);
@@ -669,7 +691,7 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
           {onNavigateToStaffEnrollment && (
             <button
               onClick={onNavigateToStaffEnrollment}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-all"
+              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors"
             >
               <UserCheck className="w-4 h-4 text-indigo-600" />
               <span>Staff Directory</span>
@@ -680,13 +702,13 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
             <>
               <button
                 onClick={() => setIsBulkUploadOpen(true)}
-                className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-all"
+                className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
               >
                 <FileSpreadsheet className="w-4 h-4" /> Import Excel
               </button>
               <button
                 onClick={handleOpenAdd}
-                className="px-4 py-2 bg-rose-900 hover:bg-rose-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-all"
+                className="px-4 py-2 bg-rose-900 hover:bg-rose-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
               >
                 <Plus className="w-4 h-4" /> Add Student
               </button>
@@ -840,23 +862,24 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredStudents.map(student => {
-                  const dept = departments.find(d => d.id === student.homeDepartmentId);
-                  const prog = programmes.find(p => p.id === student.programmeId);
+                paginatedStudents.map(student => {
+                  const dept = deptMap.get(student.homeDepartmentId);
+                  const prog = progMap.get(student.programmeId);
                   const summary = getStudentAttendanceSummary(student.id);
+                  const isRowSelected = selectedStudentIdSet.has(student.id);
 
                   return (
                     <tr
                       key={student.id}
                       className={`hover:bg-slate-50/80 transition-colors ${
-                        selectedStudentIds.includes(student.id) ? 'bg-rose-50/40' : ''
+                        isRowSelected ? 'bg-rose-50/40' : ''
                       }`}
                     >
                       {canDelete && (
                         <td className="py-3 px-3 text-center">
                           <input
                             type="checkbox"
-                            checked={selectedStudentIds.includes(student.id)}
+                            checked={isRowSelected}
                             onChange={() => handleToggleSelectOne(student.id)}
                             className="w-4 h-4 rounded text-rose-900 focus:ring-rose-800 cursor-pointer"
                           />
@@ -1008,6 +1031,15 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          totalItems={filteredStudents.length}
+          page={page}
+          pageSize={PAGE_SIZE}
+          showAll={showAllStudents}
+          onPageChange={setPage}
+          onToggleShowAll={() => setShowAllStudents(prev => !prev)}
+          itemLabel="students"
+        />
       </div>
         </>
       )}
@@ -1020,10 +1052,10 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
           title={editingStudent ? 'Edit Enrolled Student Profile' : 'Enroll New Student (FYUGP)'}
         >
           <form onSubmit={handleSave} className="space-y-4 max-h-[80vh] overflow-y-auto pr-1">
-            {formError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{formError}</span>
+            {(formError || liveDuplicateMatch) && (
+              <div role="alert" className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2 font-semibold">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                <span>{formError || liveDuplicateMatch?.message}</span>
               </div>
             )}
 

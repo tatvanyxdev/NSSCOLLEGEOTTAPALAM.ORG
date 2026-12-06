@@ -28,14 +28,14 @@ export const FacultyManagerView: React.FC = () => {
     assignFacultyToCourse
   } = useCollegeData();
 
-  const { activeRole, adminResetUserPassword } = useAuth();
+  const { activeRole } = useAuth();
 
-  // Permissions
-  const canAdd = can(activeRole, 'faculty', 'create') || ['SUPER_ADMIN', 'PRINCIPAL'].includes(activeRole);
-  const canEdit = can(activeRole, 'faculty', 'update') || ['SUPER_ADMIN', 'PRINCIPAL'].includes(activeRole);
-  const canDelete = can(activeRole, 'faculty', 'delete') || ['SUPER_ADMIN', 'PRINCIPAL'].includes(activeRole);
-  const canAssign = can(activeRole, 'faculty', 'assign_course') || ['SUPER_ADMIN', 'PRINCIPAL'].includes(activeRole);
-  const canManageRoles = can(activeRole, 'faculty', 'manage_roles') || activeRole === 'SUPER_ADMIN';
+  // Permissions (strict RBAC)
+  const canAdd = can(activeRole, 'faculty', 'create');
+  const canEdit = can(activeRole, 'faculty', 'update');
+  const canDelete = can(activeRole, 'faculty', 'delete');
+  const canAssign = can(activeRole, 'faculty', 'assign_course');
+  const canManageRoles = can(activeRole, 'faculty', 'manage_roles');
   const isStudent = activeRole === 'STUDENT';
 
   if (activeRole !== 'SUPER_ADMIN' && activeRole !== 'PRINCIPAL') {
@@ -76,8 +76,6 @@ export const FacultyManagerView: React.FC = () => {
   const [designation, setDesignation] = useState('Assistant Professor');
   const [qualification, setQualification] = useState('M.Com, NET, Ph.D');
   const [roles, setRoles] = useState<UserRole[]>(['TEACHER']);
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
 
   const allAvailableRoles: UserRole[] = [
     'TEACHER',
@@ -97,8 +95,6 @@ export const FacultyManagerView: React.FC = () => {
     setFullName('');
     setEmail('');
     setPhone('');
-    setUsername('');
-    setPassword('');
     setDepartmentId(departments[0]?.id || '');
     setDesignation('Assistant Professor');
     setQualification('M.A., NET, Ph.D');
@@ -113,8 +109,6 @@ export const FacultyManagerView: React.FC = () => {
     setFullName(f.fullName);
     setEmail(f.email);
     setPhone(f.phoneNumber || '');
-    setUsername(f.username || f.email?.split('@')[0] || '');
-    setPassword('');
     setDepartmentId(f.departmentId);
     setDesignation(f.designation);
     setQualification(f.qualification || '');
@@ -136,12 +130,6 @@ export const FacultyManagerView: React.FC = () => {
     if (!fullName.trim() || !email.trim()) return;
     setSaveError(null);
 
-    const trimmedPass = password.trim();
-    if (trimmedPass && trimmedPass.length < 6) {
-      setSaveError('Portal password must be at least 6 characters long.');
-      return;
-    }
-
     setIsSaving(true);
     let res: { success: boolean; error?: string };
 
@@ -157,24 +145,18 @@ export const FacultyManagerView: React.FC = () => {
         departmentId,
         designation,
         qualification,
-        username: username.trim() || undefined,
         roles: canManageRoles ? roles : editingFac.roles
       });
-
-      if (res.success && trimmedPass) {
-        const resetRes = await adminResetUserPassword('FACULTY', editingFac.id, trimmedPass, true);
-        if (!resetRes.success) {
-          setIsSaving(false);
-          setSaveError(resetRes.error || 'Profile saved, but password reset failed.');
-          return;
-        }
-      }
     } else {
       if (!canAdd) {
         setIsSaving(false);
         return;
       }
-      const generatedTempPass = trimmedPass || generateSecureTempPassword();
+      const generatedTempPass = generateSecureTempPassword();
+      const basePrefix = (email.split('@')[0] || fullName.trim().split(' ')[0] || 'staff')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+      const internalUsername = `${basePrefix || 'staff'}${Math.floor(100 + Math.random() * 900)}`;
       res = await addFaculty({
         fullName,
         email,
@@ -182,17 +164,17 @@ export const FacultyManagerView: React.FC = () => {
         departmentId,
         designation,
         qualification,
-        username: username.trim() || undefined,
+        username: internalUsername,
         password: generatedTempPass,
         roles: canManageRoles ? roles : ['TEACHER'],
         isActive: true,
         profileImageUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'
       });
 
-      if (res.success && !trimmedPass) {
+      if (res.success) {
         setActionMessage({
           type: 'success',
-          text: `Faculty added. One-time temporary password (shown once): ${generatedTempPass}`
+          text: `Successfully enrolled ${fullName} into the faculty directory.`
         });
       }
     }
@@ -525,40 +507,6 @@ export const FacultyManagerView: React.FC = () => {
                   <option value="Principal">Principal</option>
                   <option value="Senior Superintendent">Senior Superintendent</option>
                 </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  Staff Portal Username
-                </label>
-                <input
-                  type="text"
-                  value={username}
-                  onChange={e => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
-                  placeholder={email ? email.split('@')[0] : 'faculty_username'}
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-mono"
-                />
-                <p className="text-[10px] text-slate-400 mt-1">Unique login ID for staff portal</p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  {editingFac ? 'Reset Portal Password (Optional)' : 'Staff Portal Password'}
-                </label>
-                <input
-                  type="password"
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  placeholder={editingFac ? 'Leave blank to keep existing password' : 'Min 6 chars (auto-generated if blank)'}
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-mono"
-                />
-                <p className="text-[10px] text-slate-400 mt-1">
-                  {editingFac
-                    ? 'Leave blank to preserve current password; enter 6+ chars to force reset.'
-                    : 'Min 6 chars; auto-generated securely if left blank.'}
-                </p>
               </div>
             </div>
 

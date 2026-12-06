@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { can } from '../../config/permissions';
+import { PaginationBar } from '../common/PaginationBar';
 import {
   buildAggregatedAttendanceReport,
   formatLocalDateISO,
+  getFacultyAssignedPeriods,
   ReportPeriodMode,
   shiftIsoDate,
   shiftMonthIso
@@ -60,6 +62,7 @@ export const ReportsCenterView: React.FC = () => {
     attendanceRecords,
     specialAttendanceEvents,
     specialAttendanceRecords,
+    getClassTutorCohort,
     auditLogs
   } = useCollegeData();
 
@@ -68,9 +71,15 @@ export const ReportsCenterView: React.FC = () => {
   const canViewAudit = can(activeRole, 'audit_logs', 'read');
   const canReadCollege = can(activeRole, 'reports', 'read_college');
 
-  const currentFaculty = faculty.find(f => f.id === user?.id || f.email === user?.email);
+  const currentFaculty = faculty.find(
+    f => f.id === user?.id || (user?.email && f.email?.toLowerCase() === user.email.toLowerCase())
+  );
   const hodDeptId = activeRole === 'HOD' ? (user?.departmentId || currentFaculty?.departmentId) : undefined;
   const teacherScopeId = activeRole === 'TEACHER' ? (currentFaculty?.id || user?.id) : undefined;
+  const tutorCohort = useMemo(() => {
+    if (activeRole !== 'CLASS_TUTOR') return null;
+    return getClassTutorCohort(user?.id) || (currentFaculty ? getClassTutorCohort(currentFaculty.id) : null);
+  }, [activeRole, getClassTutorCohort, user?.id, currentFaculty]);
 
   const todayIso = formatLocalDateISO(new Date());
   const currentMonthIso = todayIso.slice(0, 7);
@@ -86,6 +95,7 @@ export const ReportsCenterView: React.FC = () => {
   const [selectedProgramme, setSelectedProgramme] = useState<string>('ALL');
   const [selectedSemester, setSelectedSemester] = useState<number | 'ALL'>('ALL');
   const [selectedCourseGroup, setSelectedCourseGroup] = useState<string>('ALL');
+  const [selectedPeriodId, setSelectedPeriodId] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'SHORTAGE' | 'WARNING' | 'ELIGIBLE'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
@@ -94,6 +104,11 @@ export const ReportsCenterView: React.FC = () => {
   const [expandedStudentId, setExpandedStudentId] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copiedSheets, setCopiedSheets] = useState(false);
+
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const PAGE_SIZE = 50;
+  const [page, setPage] = useState(1);
+  const [showAllRows, setShowAllRows] = useState(false);
 
   useEffect(() => {
     if (!canViewAudit && activeTab === 'AUDIT') {
@@ -152,6 +167,15 @@ export const ReportsCenterView: React.FC = () => {
       .sort((a, b) => a.label.localeCompare(b.label));
   }, [courseGroups, courseOfferings, courses, selectedDept, selectedSemester, teacherScopeId, facultyAssignments, classSessions]);
 
+  const availablePeriods = useMemo(() => {
+    if (teacherScopeId) {
+      return getFacultyAssignedPeriods(teacherScopeId, timetablePeriods, timetableEntries, classSessions);
+    }
+    return timetablePeriods
+      .filter(p => !p.isBreak && p.periodNumber !== 0)
+      .sort((a, b) => a.periodNumber - b.periodNumber);
+  }, [teacherScopeId, timetablePeriods, timetableEntries, classSessions]);
+
   // Core aggregated dataset
   const report = useMemo(() => {
     return buildAggregatedAttendanceReport({
@@ -164,9 +188,15 @@ export const ReportsCenterView: React.FC = () => {
       programmeId: selectedProgramme,
       semesterNumber: selectedSemester,
       courseGroupId: selectedCourseGroup,
-      searchQuery,
+      periodId: selectedPeriodId,
+      searchQuery: deferredSearchQuery,
       statusFilter,
       facultyScopeId: teacherScopeId,
+      strictFacultyOnly: activeRole === 'TEACHER',
+      cohortStudentIds:
+        activeRole === 'CLASS_TUTOR' && tutorCohort
+          ? tutorCohort.cohortStudents.map(s => s.id)
+          : undefined,
       settings,
       departments,
       programmes,
@@ -195,9 +225,12 @@ export const ReportsCenterView: React.FC = () => {
     selectedProgramme,
     selectedSemester,
     selectedCourseGroup,
-    searchQuery,
+    selectedPeriodId,
+    deferredSearchQuery,
     statusFilter,
     teacherScopeId,
+    activeRole,
+    tutorCohort,
     settings,
     departments,
     programmes,
@@ -217,7 +250,64 @@ export const ReportsCenterView: React.FC = () => {
     specialAttendanceRecords
   ]);
 
+  useEffect(() => {
+    setPage(1);
+    setShowAllRows(false);
+  }, [
+    activeTab,
+    periodMode,
+    anchorDate,
+    monthStr,
+    customStart,
+    customEnd,
+    selectedDept,
+    selectedProgramme,
+    selectedSemester,
+    selectedCourseGroup,
+    selectedPeriodId,
+    deferredSearchQuery,
+    statusFilter
+  ]);
+
+  const pagedSummaryStudents = useMemo(() => {
+    if (showAllRows) return report.scopedStudents;
+    const start = (page - 1) * PAGE_SIZE;
+    return report.scopedStudents.slice(start, start + PAGE_SIZE);
+  }, [report.scopedStudents, page, showAllRows]);
+
+  const pagedMatrixRows = useMemo(() => {
+    if (showAllRows) return report.matrixRows;
+    const start = (page - 1) * PAGE_SIZE;
+    return report.matrixRows.slice(start, start + PAGE_SIZE);
+  }, [report.matrixRows, page, showAllRows]);
+
+  const pagedClasses = useMemo(() => {
+    if (showAllRows) return report.scopedClasses;
+    const start = (page - 1) * PAGE_SIZE;
+    return report.scopedClasses.slice(start, start + PAGE_SIZE);
+  }, [report.scopedClasses, page, showAllRows]);
+
+  const pagedSessions = useMemo(() => {
+    if (showAllRows) return report.scopedSessions;
+    const start = (page - 1) * PAGE_SIZE;
+    return report.scopedSessions.slice(start, start + PAGE_SIZE);
+  }, [report.scopedSessions, page, showAllRows]);
+
+  const pagedAuditLogs = useMemo(() => {
+    if (showAllRows) return auditLogs;
+    const start = (page - 1) * PAGE_SIZE;
+    return auditLogs.slice(start, start + PAGE_SIZE);
+  }, [auditLogs, page, showAllRows]);
+
   const activeScopeSummary = useMemo(() => {
+    if (activeRole === 'CLASS_TUTOR' && tutorCohort) {
+      const pLabel =
+        selectedPeriodId === 'ALL'
+          ? 'All Periods (Full Period-Wise)'
+          : availablePeriods.find(p => p.id === selectedPeriodId)?.label || 'Selected Period';
+      return `Class Tutor (${tutorCohort.programme?.name || 'Cohort'} · ${tutorCohort.batchName}) · ${pLabel}`;
+    }
+
     const deptName =
       selectedDept === 'ALL'
         ? 'All Departments'
@@ -231,8 +321,37 @@ export const ReportsCenterView: React.FC = () => {
       selectedCourseGroup === 'ALL'
         ? 'All Courses'
         : availableCourseGroups.find(g => g.id === selectedCourseGroup)?.label || 'Course Group';
-    return `${deptName} · ${progName} · ${semLabel} · ${grpLabel}`;
-  }, [selectedDept, selectedProgramme, selectedSemester, selectedCourseGroup, departments, programmes, availableCourseGroups]);
+    const periodLabel =
+      selectedPeriodId === 'ALL'
+        ? teacherScopeId
+          ? 'Assigned Periods Only'
+          : 'All Periods'
+        : availablePeriods.find(p => p.id === selectedPeriodId)?.label || 'Period';
+    return `${deptName} · ${progName} · ${semLabel} · ${grpLabel} · ${periodLabel}`;
+  }, [
+    activeRole,
+    tutorCohort,
+    selectedDept,
+    selectedProgramme,
+    selectedSemester,
+    selectedCourseGroup,
+    selectedPeriodId,
+    teacherScopeId,
+    departments,
+    programmes,
+    availableCourseGroups,
+    availablePeriods
+  ]);
+
+  const exportFileLabel = useMemo(() => {
+    const pObj = availablePeriods.find(p => p.id === selectedPeriodId);
+    const pTag = pObj ? `P${pObj.periodNumber}` : 'AllPeriods';
+    if (activeRole === 'TEACHER') return `Teacher_${pTag}_Attendance`;
+    if (activeRole === 'CLASS_TUTOR' && tutorCohort) {
+      return `ClassTutor_${tutorCohort.programme?.code || 'Cohort'}_${pTag}`;
+    }
+    return pObj ? `NSS_${pTag}_Attendance` : undefined;
+  }, [availablePeriods, selectedPeriodId, activeRole, tutorCohort]);
 
   const showNotice = (type: 'success' | 'error', text: string) => {
     setFeedbackBanner({ type, text });
@@ -244,7 +363,8 @@ export const ReportsCenterView: React.FC = () => {
       const filename = await exportAttendanceToExcelWorkbook(report, {
         collegeName: settings.collegeName || 'NSS College Ottapalam',
         scopeSummary: activeScopeSummary,
-        minPercentage: settings.minAttendancePercentage
+        minPercentage: settings.minAttendancePercentage,
+        fileLabel: exportFileLabel
       });
       showNotice('success', `Downloaded multi-sheet Excel workbook (${filename}).`);
     } catch {
@@ -255,7 +375,7 @@ export const ReportsCenterView: React.FC = () => {
   const handleExportCsv = () => {
     const csvTab: CsvExportTab = activeTab === 'AUDIT' ? 'STUDENT_SUMMARY' : activeTab;
     try {
-      const filename = exportAttendanceToCsv(report, csvTab);
+      const filename = exportAttendanceToCsv(report, csvTab, exportFileLabel);
       showNotice('success', `Downloaded CSV sheet (${filename}).`);
     } catch {
       showNotice('error', 'Failed to export CSV sheet.');
@@ -283,6 +403,7 @@ export const ReportsCenterView: React.FC = () => {
     setSelectedProgramme('ALL');
     setSelectedSemester('ALL');
     setSelectedCourseGroup('ALL');
+    setSelectedPeriodId('ALL');
     setStatusFilter('ALL');
     setSearchQuery('');
   };
@@ -555,7 +676,7 @@ export const ReportsCenterView: React.FC = () => {
         </div>
 
         {/* Row 2: Cascading Academic Hierarchy Filters & Search */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2.5">
           {/* Department */}
           <select
             value={selectedDept}
@@ -611,6 +732,22 @@ export const ReportsCenterView: React.FC = () => {
             {availableCourseGroups.map(g => (
               <option key={g.id} value={g.id}>
                 {g.label}
+              </option>
+            ))}
+          </select>
+
+          {/* Period Selector */}
+          <select
+            value={selectedPeriodId}
+            onChange={e => setSelectedPeriodId(e.target.value)}
+            className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+          >
+            <option value="ALL">
+              {teacherScopeId ? 'All Assigned Periods' : 'All Periods (P1–P5)'}
+            </option>
+            {availablePeriods.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.label} ({p.startTime})
               </option>
             ))}
           </select>
@@ -773,7 +910,7 @@ export const ReportsCenterView: React.FC = () => {
                     </td>
                   </tr>
                 ) : (
-                  report.scopedStudents.map(row => {
+                  pagedSummaryStudents.map(row => {
                     const isExpanded = expandedStudentId === row.student.id;
                     return (
                       <React.Fragment key={row.student.id}>
@@ -938,6 +1075,15 @@ export const ReportsCenterView: React.FC = () => {
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            totalItems={report.scopedStudents.length}
+            page={page}
+            pageSize={PAGE_SIZE}
+            showAll={showAllRows}
+            onPageChange={setPage}
+            onToggleShowAll={() => setShowAllRows(prev => !prev)}
+            itemLabel="students"
+          />
         </div>
       )}
 
@@ -975,7 +1121,7 @@ export const ReportsCenterView: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {report.matrixRows.map(row => (
+                  {pagedMatrixRows.map(row => (
                     <tr key={row.student.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
                       <td className="py-2 px-3 sticky left-0 bg-white dark:bg-slate-900 z-10 border-r border-slate-200 dark:border-slate-800">
                         <div className="font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[180px]">
@@ -1008,6 +1154,15 @@ export const ReportsCenterView: React.FC = () => {
               </table>
             </div>
           )}
+          <PaginationBar
+            totalItems={report.matrixRows.length}
+            page={page}
+            pageSize={PAGE_SIZE}
+            showAll={showAllRows}
+            onPageChange={setPage}
+            onToggleShowAll={() => setShowAllRows(prev => !prev)}
+            itemLabel="students"
+          />
         </div>
       )}
 
@@ -1034,7 +1189,7 @@ export const ReportsCenterView: React.FC = () => {
                     </td>
                   </tr>
                 ) : (
-                  report.scopedClasses.map(cls => (
+                  pagedClasses.map(cls => (
                     <tr
                       key={cls.courseGroupId}
                       onClick={() => {
@@ -1074,6 +1229,15 @@ export const ReportsCenterView: React.FC = () => {
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            totalItems={report.scopedClasses.length}
+            page={page}
+            pageSize={PAGE_SIZE}
+            showAll={showAllRows}
+            onPageChange={setPage}
+            onToggleShowAll={() => setShowAllRows(prev => !prev)}
+            itemLabel="classes"
+          />
         </div>
       )}
 
@@ -1101,7 +1265,7 @@ export const ReportsCenterView: React.FC = () => {
                     </td>
                   </tr>
                 ) : (
-                  report.scopedSessions.map(s => (
+                  pagedSessions.map(s => (
                     <tr key={s.session.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
                       <td className="py-3 px-4 whitespace-nowrap">
                         <div className="font-mono font-bold text-slate-900 dark:text-slate-100">{s.date}</div>
@@ -1137,6 +1301,15 @@ export const ReportsCenterView: React.FC = () => {
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            totalItems={report.scopedSessions.length}
+            page={page}
+            pageSize={PAGE_SIZE}
+            showAll={showAllRows}
+            onPageChange={setPage}
+            onToggleShowAll={() => setShowAllRows(prev => !prev)}
+            itemLabel="sessions"
+          />
         </div>
       )}
 
@@ -1152,7 +1325,7 @@ export const ReportsCenterView: React.FC = () => {
             {auditLogs.length === 0 ? (
               <div className="py-12 text-center text-xs text-slate-500">No audit entries recorded yet.</div>
             ) : (
-              auditLogs.map(log => (
+              pagedAuditLogs.map(log => (
                 <div key={log.id} className="p-3.5 hover:bg-slate-50 dark:hover:bg-slate-800/40 flex items-start justify-between gap-4 text-xs">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -1173,6 +1346,15 @@ export const ReportsCenterView: React.FC = () => {
               ))
             )}
           </div>
+          <PaginationBar
+            totalItems={auditLogs.length}
+            page={page}
+            pageSize={PAGE_SIZE}
+            showAll={showAllRows}
+            onPageChange={setPage}
+            onToggleShowAll={() => setShowAllRows(prev => !prev)}
+            itemLabel="audit entries"
+          />
         </div>
       )}
     </div>

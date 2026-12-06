@@ -438,10 +438,10 @@ export const AcademicExcellenceShowcase: React.FC<AcademicExcellenceShowcaseProp
                 <button
                   key={pillar.id}
                   onClick={() => setActiveTab(pillar.id)}
-                  className={`shrink-0 flex items-center gap-1.5 sm:gap-2.5 px-2.5 py-1.5 sm:px-4 sm:py-3 rounded-xl sm:rounded-2xl text-[11px] sm:text-sm font-bold transition-all border cursor-pointer select-none ${
+                  className={`shrink-0 flex items-center gap-1.5 sm:gap-2.5 px-2.5 py-1.5 sm:px-4 sm:py-3 rounded-xl sm:rounded-2xl text-[11px] sm:text-sm font-bold transition-colors border cursor-pointer select-none ${
                     isActive
                       ? `bg-gradient-to-r ${pillar.theme.gradientTab} scale-[1.02]`
-                      : 'bg-white dark:bg-slate-900/90 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-300 hover:text-slate-900 dark:hover:text-white shadow-2xs'
+                      : 'bg-white dark:bg-slate-900/95 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-300 hover:text-slate-900 dark:hover:text-white shadow-2xs'
                   }`}
                 >
                   <Icon className={`w-3.5 sm:w-4 h-3.5 sm:h-4 shrink-0 ${isActive ? 'text-current' : 'text-slate-400'}`} />
@@ -452,7 +452,7 @@ export const AcademicExcellenceShowcase: React.FC<AcademicExcellenceShowcaseProp
           </div>
 
           {/* Dynamic Themed Showcase Container with Smooth Transitions */}
-          <div className={`mt-3 sm:mt-4 rounded-2xl sm:rounded-3xl bg-gradient-to-br ${activePillarData.theme.cardBg} p-3.5 sm:p-8 lg:p-10 shadow-xs dark:shadow-2xl relative overflow-hidden backdrop-blur-xl border transition-all duration-500`}>
+          <div className={`mt-3 sm:mt-4 rounded-2xl sm:rounded-3xl bg-gradient-to-br ${activePillarData.theme.cardBg} p-3.5 sm:p-8 lg:p-10 shadow-xs dark:shadow-2xl relative overflow-hidden border transition-colors duration-300`}>
             {/* Ambient Corner Glow matched to Active Tab */}
             <div className={`absolute -top-20 -right-20 w-96 h-96 ${activePillarData.theme.glow} rounded-full blur-3xl pointer-events-none`} />
 
@@ -703,7 +703,7 @@ export const AcademicExcellenceShowcase: React.FC<AcademicExcellenceShowcaseProp
 
                     <button
                       onClick={onLoginClick}
-                      className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-amber-500 text-white font-bold text-xs hover:from-rose-700 hover:to-amber-600 transition-all shadow-md self-start sm:self-auto cursor-pointer"
+                      className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-amber-500 text-white font-bold text-xs hover:from-rose-700 hover:to-amber-600 transition-colors shadow-md self-start sm:self-auto cursor-pointer"
                     >
                       Login for Placement Desk →
                     </button>
@@ -831,7 +831,7 @@ export const AcademicExcellenceShowcase: React.FC<AcademicExcellenceShowcaseProp
               <motion.div
                 key={idx}
                 whileHover={{ y: -6, transition: { duration: 0.2 } }}
-                className={`rounded-xl sm:rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 p-3 sm:p-5 transition-all text-left group relative overflow-hidden shadow-2xs dark:shadow-none ${stat.border}`}
+                className={`rounded-xl sm:rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 p-3 sm:p-5 transition-colors text-left group relative overflow-hidden shadow-2xs dark:shadow-none ${stat.border}`}
               >
                 <div className={`absolute top-0 right-0 w-24 h-24 ${stat.bgGlow} rounded-full blur-xl pointer-events-none`} />
 
@@ -884,7 +884,7 @@ export const AcademicExcellenceShowcase: React.FC<AcademicExcellenceShowcaseProp
                 <button
                   key={cat}
                   onClick={() => setSelectedDeptCategory(cat)}
-                  className={`shrink-0 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+                  className={`shrink-0 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold transition-colors cursor-pointer ${
                     selectedDeptCategory === cat
                       ? 'bg-amber-400 text-slate-950 shadow-md font-black'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -901,7 +901,7 @@ export const AcademicExcellenceShowcase: React.FC<AcademicExcellenceShowcaseProp
               <motion.div
                 key={idx}
                 whileHover={{ y: -5, transition: { duration: 0.2 } }}
-                className={`p-5 rounded-2xl border bg-white dark:bg-slate-900/90 ${dept.themeClass} transition-all text-left flex flex-col justify-between group shadow-2xs dark:shadow-lg`}
+                className={`p-5 rounded-2xl border bg-white dark:bg-slate-900/90 ${dept.themeClass} transition-colors text-left flex flex-col justify-between group shadow-2xs dark:shadow-lg`}
               >
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-2.5">
@@ -969,7 +969,7 @@ export const AcademicExcellenceShowcase: React.FC<AcademicExcellenceShowcaseProp
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 shrink-0">
               <button
                 onClick={onLoginClick}
-                className="px-4 py-2.5 sm:px-6 sm:py-3.5 bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 font-black rounded-xl text-xs sm:text-sm shadow-[0_0_25px_rgba(251,191,36,0.4)] hover:from-amber-300 hover:to-amber-400 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[40px] sm:min-h-[46px]"
+                className="px-4 py-2.5 sm:px-6 sm:py-3.5 bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 font-black rounded-xl text-xs sm:text-sm shadow-[0_0_25px_rgba(251,191,36,0.4)] hover:from-amber-300 hover:to-amber-400 transition-colors flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[40px] sm:min-h-[46px]"
               >
                 <GraduationCap className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-slate-950" />
                 <span>Launch ERP Portal</span>

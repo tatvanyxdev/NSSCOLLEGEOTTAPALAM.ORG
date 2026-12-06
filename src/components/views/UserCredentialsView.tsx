@@ -3,13 +3,11 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { Modal } from '../common/UIComponents';
 import {
-  checkStaffPasswordRules,
-  checkStaffUsernameRules,
   generateDefaultStudentPassword,
   validatePassword,
   validateUsername
 } from '../../utils/credentialValidation';
-import { Faculty, Student, UserRole } from '../../types';
+import { Student, UserRole } from '../../types';
 import {
   Check,
   CheckCircle2,
@@ -25,24 +23,14 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  UserCheck,
   Users
 } from 'lucide-react';
 
-type CredentialCategory =
-  | 'ALL'
-  | 'MASTER'
-  | 'PRINCIPAL'
-  | 'HOD'
-  | 'TEACHER'
-  | 'CLASS_TUTOR'
-  | 'COORDINATORS'
-  | 'OFFICE_STAFF'
-  | 'STUDENT';
+type CredentialCategory = 'ALL' | 'ACTIVE' | 'TEMP_PASSWORD' | 'GOOGLE_LINKED';
 
 interface UnifiedCredentialRow {
   rowKey: string;
-  sourceType: 'MASTER' | 'STAFF' | 'STUDENT';
+  sourceType: 'STUDENT';
   sourceId: string;
   displayName: string;
   subtitle: string;
@@ -53,11 +41,11 @@ interface UnifiedCredentialRow {
   acceptedIdentifiers: string[];
   securityStatus: string;
   googleLinked: boolean;
+  mustChangePassword: boolean;
   authNote?: string;
   statusLabel: string;
   editable: boolean;
-  facultyRef?: Faculty;
-  studentRef?: Student;
+  studentRef: Student;
 }
 
 const ROLE_LABELS: Record<UserRole, string> = {
@@ -99,13 +87,11 @@ function generateSecureTempPassword(length = 10): string {
 }
 
 export const UserCredentialsView: React.FC = () => {
-  const { activeRole, user, adminResetUserPassword } = useAuth();
+  const { activeRole, adminResetUserPassword } = useAuth();
   const {
-    faculty,
     students,
     departments,
     programmes,
-    updateFaculty,
     updateStudent
   } = useCollegeData();
 
@@ -136,82 +122,11 @@ export const UserCredentialsView: React.FC = () => {
     return map;
   }, [programmes]);
 
-  // Build unified directory strictly when Super Admin is active (never displays plaintext passwords)
+  // Build student-only directory strictly when Super Admin is active (staff credentials are never exposed)
   const allRows = useMemo<UnifiedCredentialRow[]>(() => {
     if (activeRole !== 'SUPER_ADMIN') return [];
 
     const rows: UnifiedCredentialRow[] = [];
-
-    // 1. Authenticated Super Administrator Profile (DB-backed)
-    if (user) {
-      rows.push({
-        rowKey: `master-${user.id}`,
-        sourceType: 'MASTER',
-        sourceId: user.id,
-        displayName: user.name || 'System Super Administrator',
-        subtitle: `Verified Super Admin · ${user.email || 'Institutional Account'}`,
-        departmentLabel: 'System Master Console',
-        roles: user.roles?.length ? user.roles : ['SUPER_ADMIN'],
-        primaryUsername: user.username || user.email || 'admin',
-        acceptedIdentifiers: Array.from(new Set([user.username, user.email].filter(Boolean) as string[])),
-        securityStatus: 'Bcrypt + Session Protected',
-        googleLinked: Boolean(user.email),
-        authNote: 'Managed via cryptographic session and self-service password rotation',
-        statusLabel: 'ACTIVE',
-        editable: false
-      });
-    }
-
-    // 2. Faculty & Staff Accounts
-    const sortedFaculty = [...faculty].sort((a, b) =>
-      (a.fullName || '').localeCompare(b.fullName || '')
-    );
-
-    sortedFaculty.forEach(f => {
-      const resolvedUsername = (f.username || '').trim();
-      const staffRoles: UserRole[] =
-        f.roles && f.roles.length > 0 ? (f.roles as UserRole[]) : ['TEACHER'];
-
-      const aliases = Array.from(
-        new Set(
-          [
-            resolvedUsername,
-            f.email,
-            f.employeeCode,
-            f.employeeId
-          ]
-            .map(v => (v || '').trim())
-            .filter(Boolean)
-        )
-      );
-
-      const empTag = f.employeeCode || f.employeeId;
-      const metaParts = [f.designation || 'Faculty', empTag ? `Code: ${empTag}` : null, f.email || null].filter(Boolean);
-      const googleLinked = Boolean((f as any).googleEmail || (f as any).google_email);
-
-      rows.push({
-        rowKey: `staff-${f.id}`,
-        sourceType: 'STAFF',
-        sourceId: f.id,
-        displayName: f.fullName,
-        subtitle: metaParts.join(' · '),
-        departmentId: f.departmentId,
-        departmentLabel: deptMap.get(f.departmentId) || 'Unassigned Dept',
-        roles: staffRoles,
-        primaryUsername: resolvedUsername || f.email || empTag || '—',
-        acceptedIdentifiers: aliases,
-        securityStatus: f.mustChangePassword ? 'Temp Password · Reset Required' : 'Bcrypt Hash Protected',
-        googleLinked,
-        authNote: googleLinked
-          ? 'Google Sign-In verified · Password stored as bcrypt hash'
-          : 'Password stored as server-side bcrypt hash (resettable below)',
-        statusLabel: f.status || (f.isActive === false ? 'INACTIVE' : 'ACTIVE'),
-        editable: true,
-        facultyRef: f
-      });
-    });
-
-    // 3. Student Accounts
     const sortedStudents = [...students].sort((a, b) =>
       (a.fullName || '').localeCompare(b.fullName || '')
     );
@@ -259,6 +174,7 @@ export const UserCredentialsView: React.FC = () => {
         acceptedIdentifiers: aliases,
         securityStatus: s.mustChangePassword ? 'Temp Password · Reset Required' : 'Bcrypt Hash Protected',
         googleLinked,
+        mustChangePassword: Boolean(s.mustChangePassword),
         authNote: 'Initial onboarding default uses DOB (DDMMYYYY) + mobile last 2 digits until changed',
         statusLabel: s.status || 'ACTIVE',
         editable: true,
@@ -267,31 +183,19 @@ export const UserCredentialsView: React.FC = () => {
     });
 
     return rows;
-  }, [activeRole, user, faculty, students, deptMap, progMap]);
+  }, [activeRole, students, deptMap, progMap]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<CredentialCategory, number> = {
       ALL: allRows.length,
-      MASTER: 0,
-      PRINCIPAL: 0,
-      HOD: 0,
-      TEACHER: 0,
-      CLASS_TUTOR: 0,
-      COORDINATORS: 0,
-      OFFICE_STAFF: 0,
-      STUDENT: 0
+      ACTIVE: 0,
+      TEMP_PASSWORD: 0,
+      GOOGLE_LINKED: 0
     };
     allRows.forEach(r => {
-      if (r.sourceType === 'MASTER') counts.MASTER++;
-      if (r.roles.includes('PRINCIPAL')) counts.PRINCIPAL++;
-      if (r.roles.includes('HOD')) counts.HOD++;
-      if (r.roles.includes('TEACHER')) counts.TEACHER++;
-      if (r.roles.includes('CLASS_TUTOR')) counts.CLASS_TUTOR++;
-      if (r.roles.includes('COURSE_COORDINATOR') || r.roles.includes('ATTENDANCE_COORDINATOR')) {
-        counts.COORDINATORS++;
-      }
-      if (r.roles.includes('OFFICE_STAFF')) counts.OFFICE_STAFF++;
-      if (r.sourceType === 'STUDENT') counts.STUDENT++;
+      if (r.statusLabel === 'ACTIVE') counts.ACTIVE++;
+      if (r.mustChangePassword) counts.TEMP_PASSWORD++;
+      if (r.googleLinked) counts.GOOGLE_LINKED++;
     });
     return counts;
   }, [allRows]);
@@ -299,20 +203,9 @@ export const UserCredentialsView: React.FC = () => {
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return allRows.filter(row => {
-      if (activeCategory === 'MASTER' && row.sourceType !== 'MASTER') return false;
-      if (activeCategory === 'PRINCIPAL' && !row.roles.includes('PRINCIPAL')) return false;
-      if (activeCategory === 'HOD' && !row.roles.includes('HOD')) return false;
-      if (activeCategory === 'TEACHER' && !row.roles.includes('TEACHER')) return false;
-      if (activeCategory === 'CLASS_TUTOR' && !row.roles.includes('CLASS_TUTOR')) return false;
-      if (
-        activeCategory === 'COORDINATORS' &&
-        !row.roles.includes('COURSE_COORDINATOR') &&
-        !row.roles.includes('ATTENDANCE_COORDINATOR')
-      ) {
-        return false;
-      }
-      if (activeCategory === 'OFFICE_STAFF' && !row.roles.includes('OFFICE_STAFF')) return false;
-      if (activeCategory === 'STUDENT' && row.sourceType !== 'STUDENT') return false;
+      if (activeCategory === 'ACTIVE' && row.statusLabel !== 'ACTIVE') return false;
+      if (activeCategory === 'TEMP_PASSWORD' && !row.mustChangePassword) return false;
+      if (activeCategory === 'GOOGLE_LINKED' && !row.googleLinked) return false;
 
       if (deptFilter !== 'ALL' && row.departmentId !== deptFilter) {
         return false;
@@ -324,8 +217,7 @@ export const UserCredentialsView: React.FC = () => {
         row.subtitle.toLowerCase().includes(q) ||
         row.departmentLabel.toLowerCase().includes(q) ||
         row.primaryUsername.toLowerCase().includes(q) ||
-        row.acceptedIdentifiers.some(id => id.toLowerCase().includes(q)) ||
-        row.roles.some(role => ROLE_LABELS[role].toLowerCase().includes(q))
+        row.acceptedIdentifiers.some(id => id.toLowerCase().includes(q))
       );
     });
   }, [allRows, activeCategory, deptFilter, searchQuery]);
@@ -341,7 +233,7 @@ export const UserCredentialsView: React.FC = () => {
           Super Administrator Access Only
         </h3>
         <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-          The User Credentials Directory displays login usernames and passwords across all institutional portals and is restricted exclusively to the Super Administrator account.
+          The Student Credentials Directory is restricted exclusively to the Super Administrator account.
         </p>
       </div>
     );
@@ -377,109 +269,58 @@ export const UserCredentialsView: React.FC = () => {
     const cleanPassword = editPassword.trim();
     setEditError(null);
 
-    if (editingRow.sourceType === 'STAFF' && editingRow.facultyRef) {
-      const uRules = checkStaffUsernameRules(cleanUsername);
-      if (!uRules.isValid) {
-        setEditError('Staff username must be at least 3 characters with no spaces (letters, numbers, dot, underscore, hyphen).');
-        return;
-      }
-      if (cleanPassword && cleanPassword.length < 6) {
-        setEditError('New staff password must be at least 6 characters long.');
-        return;
-      }
-
-      setIsSavingEdit(true);
-      if (cleanUsername !== (editingRow.facultyRef.username || '').trim()) {
-        const res = await updateFaculty(editingRow.facultyRef.id, {
-          username: cleanUsername
-        });
-        if (!res.success) {
-          setIsSavingEdit(false);
-          setEditError(res.error || 'Failed to update staff username.');
-          return;
-        }
-      }
-
-      if (cleanPassword) {
-        const resetRes = await adminResetUserPassword(
-          'FACULTY',
-          editingRow.facultyRef.id,
-          cleanPassword,
-          forceChangeOnLogin
-        );
-        if (!resetRes.success) {
-          setIsSavingEdit(false);
-          setEditError(resetRes.error || 'Failed to reset staff password.');
-          return;
-        }
-      }
-
-      setIsSavingEdit(false);
-      setPageBanner({
-        type: 'success',
-        text: cleanPassword
-          ? `Updated username and issued bcrypt password reset for ${editingRow.displayName}.`
-          : `Updated login username for ${editingRow.displayName}.`
-      });
-      setEditingRow(null);
-      setTimeout(() => setPageBanner(null), 4000);
+    const uCheck = validateUsername(cleanUsername);
+    if (!uCheck.isValid) {
+      setEditError(uCheck.errors[0]);
       return;
     }
-
-    if (editingRow.sourceType === 'STUDENT' && editingRow.studentRef) {
-      const uCheck = validateUsername(cleanUsername);
-      if (!uCheck.isValid) {
-        setEditError(uCheck.errors[0]);
+    if (cleanPassword) {
+      const pCheck = validatePassword(cleanPassword);
+      if (!pCheck.isValid) {
+        setEditError(pCheck.errors[0]);
         return;
       }
-      if (cleanPassword) {
-        const pCheck = validatePassword(cleanPassword);
-        if (!pCheck.isValid) {
-          setEditError(pCheck.errors[0]);
-          return;
-        }
-        if (cleanPassword.length < 6) {
-          setEditError('New student password must be at least 6 characters long.');
-          return;
-        }
+      if (cleanPassword.length < 6) {
+        setEditError('New student password must be at least 6 characters long.');
+        return;
       }
-
-      setIsSavingEdit(true);
-      if (cleanUsername !== (editingRow.studentRef.username || '').trim()) {
-        const res = await updateStudent(editingRow.studentRef.id, {
-          username: cleanUsername
-        });
-        if (!res.success) {
-          setIsSavingEdit(false);
-          setEditError(res.error || 'Failed to update student username.');
-          return;
-        }
-      }
-
-      if (cleanPassword) {
-        const resetRes = await adminResetUserPassword(
-          'STUDENT',
-          editingRow.studentRef.id,
-          cleanPassword,
-          forceChangeOnLogin
-        );
-        if (!resetRes.success) {
-          setIsSavingEdit(false);
-          setEditError(resetRes.error || 'Failed to reset student password.');
-          return;
-        }
-      }
-
-      setIsSavingEdit(false);
-      setPageBanner({
-        type: 'success',
-        text: cleanPassword
-          ? `Updated username and issued bcrypt password reset for ${editingRow.displayName}.`
-          : `Updated login username for ${editingRow.displayName}.`
-      });
-      setEditingRow(null);
-      setTimeout(() => setPageBanner(null), 4000);
     }
+
+    setIsSavingEdit(true);
+    if (cleanUsername !== (editingRow.studentRef.username || '').trim()) {
+      const res = await updateStudent(editingRow.studentRef.id, {
+        username: cleanUsername
+      });
+      if (!res.success) {
+        setIsSavingEdit(false);
+        setEditError(res.error || 'Failed to update student username.');
+        return;
+      }
+    }
+
+    if (cleanPassword) {
+      const resetRes = await adminResetUserPassword(
+        'STUDENT',
+        editingRow.studentRef.id,
+        cleanPassword,
+        forceChangeOnLogin
+      );
+      if (!resetRes.success) {
+        setIsSavingEdit(false);
+        setEditError(resetRes.error || 'Failed to reset student password.');
+        return;
+      }
+    }
+
+    setIsSavingEdit(false);
+    setPageBanner({
+      type: 'success',
+      text: cleanPassword
+        ? `Updated username and issued bcrypt password reset for ${editingRow.displayName}.`
+        : `Updated login username for ${editingRow.displayName}.`
+    });
+    setEditingRow(null);
+    setTimeout(() => setPageBanner(null), 4000);
   };
 
   const handleExportCsv = () => {
@@ -532,19 +373,12 @@ export const UserCredentialsView: React.FC = () => {
   };
 
   const filterTabs: { id: CredentialCategory; label: string; count: number }[] = [
-    { id: 'ALL', label: 'All Users', count: categoryCounts.ALL },
-    { id: 'MASTER', label: 'Super Admin', count: categoryCounts.MASTER },
-    { id: 'PRINCIPAL', label: 'Principal', count: categoryCounts.PRINCIPAL },
-    { id: 'HOD', label: 'HOD', count: categoryCounts.HOD },
-    { id: 'TEACHER', label: 'Teacher', count: categoryCounts.TEACHER },
-    { id: 'CLASS_TUTOR', label: 'Class Tutor', count: categoryCounts.CLASS_TUTOR },
-    { id: 'COORDINATORS', label: 'Coordinators', count: categoryCounts.COORDINATORS },
-    { id: 'OFFICE_STAFF', label: 'Office Staff', count: categoryCounts.OFFICE_STAFF },
-    { id: 'STUDENT', label: 'Students', count: categoryCounts.STUDENT }
+    { id: 'ALL', label: 'All Students', count: categoryCounts.ALL },
+    { id: 'ACTIVE', label: 'Active Students', count: categoryCounts.ACTIVE },
+    { id: 'TEMP_PASSWORD', label: 'Temp Password Pending', count: categoryCounts.TEMP_PASSWORD },
+    { id: 'GOOGLE_LINKED', label: 'Google Linked', count: categoryCounts.GOOGLE_LINKED }
   ];
 
-  const staffUsernameValidation = checkStaffUsernameRules(editUsername);
-  const staffPasswordValidation = checkStaffPasswordRules(editPassword);
   const studentUsernameValidation = validateUsername(editUsername);
   const studentPasswordValidation = validatePassword(editPassword);
 
@@ -559,14 +393,14 @@ export const UserCredentialsView: React.FC = () => {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-                User Credentials &amp; Security Directory
+                Student Credentials &amp; Security Directory
               </h2>
               <span className="text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-900">
                 Super Admin Only
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-              Manage usernames and issue server-verified password resets across Staff &amp; Faculty and Student portals. Passwords are encrypted server-side and never displayed or exported.
+              Manage usernames and issue server-verified password resets for Student portals. Staff credentials are hidden for security; student passwords are encrypted server-side and never displayed or exported.
             </p>
           </div>
         </div>
@@ -611,60 +445,60 @@ export const UserCredentialsView: React.FC = () => {
         <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Total Accounts
+              Total Students
             </span>
-            <Users className="w-4 h-4 text-slate-400" />
+            <GraduationCap className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
           <p className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
             {allRows.length}
           </p>
           <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-            Active credential profiles
-          </p>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Master Keys
-            </span>
-            <ShieldCheck className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-            {categoryCounts.MASTER}
-          </p>
-          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-            Super Admin · Principal
-          </p>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Staff &amp; Faculty
-            </span>
-            <UserCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-            {faculty.length}
-          </p>
-          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-            HOD · Tutor · Teacher · Office
-          </p>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Students
-            </span>
-            <GraduationCap className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-            {students.length}
-          </p>
-          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
             Student portal logins
+          </p>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Active Accounts
+            </span>
+            <Users className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+          </div>
+          <p className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+            {categoryCounts.ACTIVE}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+            Active student status
+          </p>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Temp Password
+            </span>
+            <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+          </div>
+          <p className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+            {categoryCounts.TEMP_PASSWORD}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+            Reset pending on login
+          </p>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Google Linked
+            </span>
+            <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+          </div>
+          <p className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+            {categoryCounts.GOOGLE_LINKED}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+            Verified Google accounts
           </p>
         </div>
       </div>
@@ -709,7 +543,7 @@ export const UserCredentialsView: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Search by name, username, email, employee code, register number, or department..."
+              placeholder="Search by student name, username, email, register number, admission number, or department..."
               className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-800/30 focus:border-rose-800"
             />
           </div>
@@ -737,12 +571,12 @@ export const UserCredentialsView: React.FC = () => {
           <div className="p-10 text-center space-y-2">
             <Lock className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
             <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">
-              No matching user credentials found
+              No matching student credentials found
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {allRows.length <= 2
-                ? 'Onboard Staff & Faculty or Students to see their portal login credentials here.'
-                : 'Adjust your search query, role tab, or department filter.'}
+              {allRows.length === 0
+                ? 'Onboard Students to see their portal login credentials here.'
+                : 'Adjust your search query, status filter, or department filter.'}
             </p>
           </div>
         ) : (
@@ -1034,19 +868,11 @@ export const UserCredentialsView: React.FC = () => {
                 required
                 className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-rose-800/30"
               />
-              {editingRow.sourceType === 'STAFF' ? (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  {staffUsernameValidation.isValid
-                    ? 'Valid staff username (≥3 chars, no spaces).'
-                    : 'Must be ≥3 characters (letters, numbers, ., _, - with no spaces).'}
-                </p>
-              ) : (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  {studentUsernameValidation.isValid
-                    ? 'Valid student username (≥4 chars with at least 1 digit).'
-                    : 'Student usernames require ≥4 characters and at least 1 number.'}
-                </p>
-              )}
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                {studentUsernameValidation.isValid
+                  ? 'Valid student username (≥4 chars with at least 1 digit).'
+                  : 'Student usernames require ≥4 characters and at least 1 number.'}
+              </p>
             </div>
 
             <div>
@@ -1109,19 +935,11 @@ export const UserCredentialsView: React.FC = () => {
               </div>
 
               {editPassword.trim() ? (
-                editingRow.sourceType === 'STAFF' ? (
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                    {staffPasswordValidation.isValid && editPassword.trim().length >= 6
-                      ? 'Valid reset password (≥6 chars, encrypted server-side).'
-                      : 'Password reset requires at least 6 characters.'}
-                  </p>
-                ) : (
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                    {studentPasswordValidation.isValid && editPassword.trim().length >= 6
-                      ? 'Valid student reset password (≥6 chars with at least 1 digit).'
-                      : 'Student password reset requires ≥6 characters and at least 1 number.'}
-                  </p>
-                )
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  {studentPasswordValidation.isValid && editPassword.trim().length >= 6
+                    ? 'Valid student reset password (≥6 chars with at least 1 digit).'
+                    : 'Student password reset requires ≥6 characters and at least 1 number.'}
+                </p>
               ) : (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                   Leave empty if only updating username; existing bcrypt password hash remains unchanged.

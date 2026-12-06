@@ -66,21 +66,21 @@ export const CollegePhotoBanner: React.FC<CollegePhotoBannerProps> = ({ onOpenLi
 
             {/* Top Left Statutory Ribbon */}
             <div className="absolute top-2.5 left-2.5 sm:top-6 sm:left-6 flex flex-wrap items-center gap-1.5 sm:gap-2 pointer-events-none">
-              <span className="px-2.5 py-1 sm:px-3.5 sm:py-1.5 bg-slate-950/90 backdrop-blur-md rounded-lg sm:rounded-xl text-[10px] sm:text-xs font-bold text-amber-300 border border-amber-400/40 flex items-center gap-1 sm:gap-1.5 shadow-lg">
+              <span className="px-2.5 py-1 sm:px-3.5 sm:py-1.5 bg-slate-950/95 rounded-lg sm:rounded-xl text-[10px] sm:text-xs font-bold text-amber-300 border border-amber-400/40 flex items-center gap-1 sm:gap-1.5 shadow-lg">
                 <Award className="w-3.5 sm:w-4 h-3.5 sm:h-4 text-amber-300" />
                 <span>NAAC Re-accredited Grade 'A' (Cycle 3 • 3.24 CGPA)</span>
               </span>
-              <span className="hidden sm:inline-flex items-center px-3 py-1.5 bg-slate-950/80 backdrop-blur-md rounded-xl text-xs font-semibold text-slate-200 border border-slate-800">
+              <span className="hidden sm:inline-flex items-center px-3 py-1.5 bg-slate-950/90 rounded-xl text-xs font-semibold text-slate-200 border border-slate-800">
                 UGC 2(f) & 12(B) Recognized
               </span>
-              <span className="hidden md:inline-flex items-center px-3 py-1.5 bg-slate-950/80 backdrop-blur-md rounded-xl text-xs font-semibold text-slate-200 border border-slate-800">
+              <span className="hidden md:inline-flex items-center px-3 py-1.5 bg-slate-950/90 rounded-xl text-xs font-semibold text-slate-200 border border-slate-800">
                 Affiliated to the University of Calicut
               </span>
             </div>
 
             {/* Bottom Caption Overlay & Full-Resolution Lightbox Action */}
             <div className="absolute bottom-2.5 left-2.5 right-2.5 sm:bottom-6 sm:left-6 sm:right-6 flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 sm:gap-4">
-              <div className="bg-slate-950/90 backdrop-blur-md p-3 sm:p-5 rounded-xl sm:rounded-2xl border border-amber-400/30 max-w-2xl text-left shadow-2xl">
+              <div className="bg-slate-950/95 p-3 sm:p-5 rounded-xl sm:rounded-2xl border border-amber-400/30 max-w-2xl text-left shadow-2xl">
                 <div className="flex items-center gap-1.5 sm:gap-2 text-[8.5px] sm:text-[10px] font-mono font-bold text-amber-300 uppercase tracking-widest">
                   <Building2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
                   <span>CENTRAL HERITAGE ACADEMIC BLOCK</span>
@@ -111,7 +111,7 @@ export const CollegePhotoBanner: React.FC<CollegePhotoBannerProps> = ({ onOpenLi
                 <button
                   type="button"
                   onClick={onOpenLightbox}
-                  className="px-3 py-2 sm:px-5 sm:py-3 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 dark:text-slate-950 font-black rounded-xl text-[11px] sm:text-sm shadow-xl flex items-center justify-center gap-1.5 sm:gap-2 transition-all active:scale-95 shrink-0 cursor-pointer min-h-[36px] sm:min-h-[48px]"
+                  className="px-3 py-2 sm:px-5 sm:py-3 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 dark:text-slate-950 font-black rounded-xl text-[11px] sm:text-sm shadow-xl flex items-center justify-center gap-1.5 sm:gap-2 transition-transform active:scale-95 shrink-0 cursor-pointer min-h-[36px] sm:min-h-[48px]"
                   title="Expand high-resolution full-screen campus panorama"
                 >
                   <Maximize2 className="w-3.5 sm:w-4 h-3.5 sm:h-4 text-slate-950 dark:text-slate-950" />
@@ -124,7 +124,7 @@ export const CollegePhotoBanner: React.FC<CollegePhotoBannerProps> = ({ onOpenLi
 
         {/* Verified Statutory Institutional Pillars Bar */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4 text-left">
-          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800/80 backdrop-blur-md flex items-start gap-3 shadow-2xs dark:shadow-none">
+          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800/80 flex items-start gap-3 shadow-2xs dark:shadow-none">
             <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-400/10 text-amber-700 dark:text-amber-400 shrink-0">
               <Trees className="w-4 h-4" />
             </div>
@@ -135,7 +135,7 @@ export const CollegePhotoBanner: React.FC<CollegePhotoBannerProps> = ({ onOpenLi
             </div>
           </div>
 
-          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800/80 backdrop-blur-md flex items-start gap-3 shadow-2xs dark:shadow-none">
+          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800/80 flex items-start gap-3 shadow-2xs dark:shadow-none">
             <div className="p-2 rounded-xl bg-rose-100 dark:bg-rose-400/10 text-rose-700 dark:text-rose-400 shrink-0">
               <BookOpen className="w-4 h-4" />
             </div>
@@ -146,7 +146,7 @@ export const CollegePhotoBanner: React.FC<CollegePhotoBannerProps> = ({ onOpenLi
             </div>
           </div>
 
-          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800/80 backdrop-blur-md flex items-start gap-3 shadow-2xs dark:shadow-none">
+          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800/80 flex items-start gap-3 shadow-2xs dark:shadow-none">
             <div className="p-2 rounded-xl bg-emerald-100 dark:bg-emerald-400/10 text-emerald-700 dark:text-emerald-400 shrink-0">
               <ShieldCheck className="w-4 h-4" />
             </div>
@@ -157,7 +157,7 @@ export const CollegePhotoBanner: React.FC<CollegePhotoBannerProps> = ({ onOpenLi
             </div>
           </div>
 
-          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800/80 backdrop-blur-md flex items-start gap-3 shadow-2xs dark:shadow-none">
+          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800/80 flex items-start gap-3 shadow-2xs dark:shadow-none">
             <div className="p-2 rounded-xl bg-blue-100 dark:bg-blue-400/10 text-blue-700 dark:text-blue-400 shrink-0">
               <GraduationCap className="w-4 h-4" />
             </div>

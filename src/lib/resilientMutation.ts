@@ -43,7 +43,11 @@ const COLUMN_ALIASES: Record<string, string[]> = {
   day_of_week: ['weekday'],
   weekday: ['day_of_week'],
   date: ['session_date'],
-  session_date: ['date']
+  session_date: ['date'],
+  guardian_name: ['parent_name'],
+  parent_name: ['guardian_name'],
+  guardian_phone: ['parent_phone'],
+  parent_phone: ['guardian_phone']
 };
 
 /**

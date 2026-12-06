@@ -35,7 +35,9 @@ import {
   Activity,
   HeartPulse,
   Radio,
-  Clock
+  Clock,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import firebaseConfig from '../../../firebase-applet-config.json';
 import { firebaseSyncService } from '../../services/firebaseSyncService';
@@ -108,6 +110,9 @@ export const SystemSettingsView: React.FC = () => {
   const [isSavingNotifications, setIsSavingNotifications] = useState(false);
 
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
+  const [resetPasswordInput, setResetPasswordInput] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resetPasswordError, setResetPasswordError] = useState<string | null>(null);
 
   const triggerSuccess = (msg: string) => {
     setSaveError(null);
@@ -237,14 +242,30 @@ export const SystemSettingsView: React.FC = () => {
   const handleResetDataClick = (type: 'LOCAL_ONLY' | 'COMPLETE_CLEAN' = 'COMPLETE_CLEAN') => {
     if (!canReset) return;
     setResetType(type);
+    setResetPasswordInput('');
+    setShowResetPassword(false);
+    setResetPasswordError(null);
     setIsResetConfirmOpen(true);
   };
 
   const handleConfirmReset = async () => {
+    const cleanPass = resetPasswordInput.trim();
+    if (!cleanPass) {
+      setResetPasswordError('Please enter the reset authorization password.');
+      return;
+    }
+
     setIsWipingRemoteTest(true);
+    setResetPasswordError(null);
     try {
       const wipeRemote = resetType === 'COMPLETE_CLEAN';
-      await resetToDefaultData(wipeRemote);
+      const result = await resetToDefaultData(wipeRemote, cleanPass);
+      if (!result.success) {
+        setResetPasswordError(result.error || 'Incorrect reset authorization password.');
+        return;
+      }
+      setResetPasswordInput('');
+      setShowResetPassword(false);
       setIsResetConfirmOpen(false);
       triggerSuccess(
         wipeRemote
@@ -252,7 +273,7 @@ export const SystemSettingsView: React.FC = () => {
           : 'Local cache cleared and reset to fresh institutional state.'
       );
     } catch (e: any) {
-      setSaveError('Error during system reset: ' + (e.message || e));
+      setResetPasswordError(e?.message || 'Error during system reset.');
     } finally {
       setIsWipingRemoteTest(false);
     }
@@ -1552,30 +1573,80 @@ export const SystemSettingsView: React.FC = () => {
       {/* Confirm Reset Dialog */}
       <ConfirmDialog
         isOpen={isResetConfirmOpen}
-        onClose={() => setIsResetConfirmOpen(false)}
+        onClose={() => {
+          setIsResetConfirmOpen(false);
+          setResetPasswordInput('');
+          setResetPasswordError(null);
+          setShowResetPassword(false);
+        }}
         onConfirm={handleConfirmReset}
+        isLoading={isWipingRemoteTest}
+        confirmDisabled={!resetPasswordInput.trim()}
         title={resetType === 'COMPLETE_CLEAN' ? 'Erase All Test Data & Reset App?' : 'Reset Local Storage Cache?'}
         message={
-          <div>
+          <div className="space-y-3">
             {resetType === 'COMPLETE_CLEAN' ? (
               <>
-                <p className="text-sm font-semibold text-slate-900">
+                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Are you sure you want to erase all test attendance records and return to a clean, fresh app?
                 </p>
-                <p className="mt-2 text-xs text-rose-700 font-medium leading-relaxed bg-rose-50 p-2.5 rounded-lg border border-rose-200">
+                <p className="text-xs text-rose-700 dark:text-rose-300 font-medium leading-relaxed bg-rose-50 dark:bg-rose-950/40 p-2.5 rounded-lg border border-rose-200 dark:border-rose-800/50">
                   This will erase all test attendance records, class sessions, correction requests, special duty certificates, and cached storage. Your departments, programmes, and course structure will remain intact.
                 </p>
               </>
             ) : (
               <>
-                <p className="text-sm text-slate-800">
+                <p className="text-sm text-slate-800 dark:text-slate-200">
                   Are you sure you want to clear your browser local storage cache?
                 </p>
-                <p className="mt-2 text-xs text-slate-500">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Your device cache will be reset and freshly synchronized with the database.
                 </p>
               </>
             )}
+
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+              <label
+                htmlFor="system-reset-password-input"
+                className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300"
+              >
+                Reset Authorization Password
+              </label>
+              <div className="relative">
+                <input
+                  id="system-reset-password-input"
+                  type={showResetPassword ? 'text' : 'password'}
+                  value={resetPasswordInput}
+                  onChange={e => {
+                    setResetPasswordInput(e.target.value);
+                    if (resetPasswordError) setResetPasswordError(null);
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && resetPasswordInput.trim() && !isWipingRemoteTest) {
+                      e.preventDefault();
+                      void handleConfirmReset();
+                    }
+                  }}
+                  placeholder="Enter Supabase reset password"
+                  autoComplete="off"
+                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowResetPassword(prev => !prev)}
+                  aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {resetPasswordError && (
+                <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1.5 pt-0.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{resetPasswordError}</span>
+                </p>
+              )}
+            </div>
           </div>
         }
         confirmLabel={resetType === 'COMPLETE_CLEAN' ? 'Yes, Erase & Reset App' : 'Yes, Clear Cache'}

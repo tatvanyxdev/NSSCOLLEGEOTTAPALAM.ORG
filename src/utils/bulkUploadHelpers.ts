@@ -1,5 +1,6 @@
-import ExcelJS from 'exceljs';
-import { Department, CourseCategory } from '../types';
+import type ExcelJS from 'exceljs';
+import { Department, CourseCategory, Student } from '../types';
+import { findDuplicateStudent } from './studentDuplicateCheck';
 
 export interface ParsedStudentRow {
   rowIndex: number;
@@ -58,41 +59,143 @@ const sanitizeSpreadsheetOutputCell = (value: unknown): string => {
 };
 
 /**
- * Extract plain display string from any ExcelJS cell value
+ * Extract plain display string from any ExcelJS cell value (dates, hyperlinks, formulas, richText, numbers)
  */
 const extractExcelCellString = (value: ExcelJS.CellValue): string => {
   if (value === null || value === undefined) return '';
   if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return '';
     const d = String(value.getUTCDate()).padStart(2, '0');
     const m = String(value.getUTCMonth() + 1).padStart(2, '0');
     const y = value.getUTCFullYear();
-    return `${d}/${m}/${y}`;
+    return `${y}-${m}-${d}`;
   }
   if (typeof value === 'object') {
-    if ('text' in value && typeof value.text === 'string') return value.text.trim();
-    if ('richText' in value && Array.isArray(value.richText)) {
-      return value.richText.map(part => part.text || '').join('').trim();
-    }
     if ('result' in value && value.result !== undefined) {
       return extractExcelCellString(value.result as ExcelJS.CellValue);
     }
+    if ('richText' in value && Array.isArray(value.richText)) {
+      return value.richText.map(part => part.text || '').join('').trim();
+    }
+    if ('text' in value && value.text !== undefined) {
+      const inner = typeof value.text === 'string'
+        ? value.text.trim()
+        : extractExcelCellString(value.text as ExcelJS.CellValue);
+      if (inner) return inner;
+    }
     if ('hyperlink' in value && typeof value.hyperlink === 'string') {
-      return String((value as any).text || value.hyperlink).trim();
+      return value.hyperlink.replace(/^mailto:/i, '').trim();
     }
   }
   return String(value).trim();
 };
 
 /**
- * Parse CSV text cleanly handling quoted commas, escaped quotes, and CRLF
+ * Normalize Date of Birth from DD/MM/YYYY, DD/MM/YY, DD-MM-YYYY, YYYY-MM-DD, or Excel serial date into YYYY-MM-DD
+ */
+const normalizeDateOfBirth = (raw: string): string => {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+
+  // Already YYYY-MM-DD or ISO timestamp
+  const isoMatch = clean.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:[T\s].*)?$/);
+  if (isoMatch) {
+    const [, y, m, d] = isoMatch;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+
+  // DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY or 2-digit year DD/MM/YY
+  const dmyMatch = clean.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})$/);
+  if (dmyMatch) {
+    const [, dRaw, mRaw, yRaw] = dmyMatch;
+    let yNum = parseInt(yRaw, 10);
+    if (yRaw.length === 2) {
+      yNum = yNum >= 50 ? 1900 + yNum : 2000 + yNum;
+    }
+    const mNum = parseInt(mRaw, 10);
+    const dNum = parseInt(dRaw, 10);
+    if (mNum >= 1 && mNum <= 12 && dNum >= 1 && dNum <= 31) {
+      return `${String(yNum).padStart(4, '0')}-${String(mNum).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+    }
+  }
+
+  // Numeric Excel serial date (days since 1899-12-30), e.g., 38487 -> 2005-05-15
+  if (/^\d{4,5}(?:\.\d+)?$/.test(clean)) {
+    const serial = Math.floor(Number(clean));
+    if (serial >= 15000 && serial <= 60000) {
+      const utcMs = Date.UTC(1899, 11, 30) + serial * 86400 * 1000;
+      const dt = new Date(utcMs);
+      if (!Number.isNaN(dt.getTime())) {
+        const y = dt.getUTCFullYear();
+        const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(dt.getUTCDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      }
+    }
+  }
+
+  const parsed = new Date(clean);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getUTCFullYear();
+    const m = String(parsed.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  return clean;
+};
+
+const normalizePhoneDigits = (raw: string): string => {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return digits.slice(1);
+  }
+  return digits;
+};
+
+const normalizeGender = (raw: string): string => {
+  const cleaned = String(raw || '').trim().toLowerCase();
+  if (!cleaned) return '';
+  if (cleaned === 'm' || cleaned === 'male' || cleaned === 'boy') return 'Male';
+  if (cleaned === 'f' || cleaned === 'female' || cleaned === 'girl') return 'Female';
+  if (cleaned === 'o' || cleaned === 'other' || cleaned === 'others' || cleaned === 'transgender') return 'Other';
+  return raw.trim();
+};
+
+const normalizeBloodGroup = (raw: string): string => {
+  const cleaned = String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .replace(/VE$/i, '');
+  return cleaned;
+};
+
+/**
+ * Parse CSV/TSV text cleanly handling quoted delimiters, escaped quotes, and CRLF
  */
 const parseCsvTextToRows = (text: string): Record<string, string>[] => {
+  const cleanText = text.replace(/^\uFEFF/, '');
+  const firstLine = cleanText.split(/\r?\n/, 1)[0] || '';
+  const tabCount = (firstLine.match(/\t/g) || []).length;
+  const commaCount = (firstLine.match(/,/g) || []).length;
+  const semicolonCount = (firstLine.match(/;/g) || []).length;
+  const delimiter =
+    tabCount > commaCount && tabCount >= 2
+      ? '\t'
+      : semicolonCount > commaCount && semicolonCount >= 2
+        ? ';'
+        : ',';
+
   const rows: string[][] = [];
   let currentField = '';
   let currentRow: string[] = [];
   let inQuotes = false;
 
-  const cleanText = text.replace(/^\uFEFF/, '');
   for (let i = 0; i < cleanText.length; i++) {
     const ch = cleanText[i];
     const next = cleanText[i + 1];
@@ -108,7 +211,7 @@ const parseCsvTextToRows = (text: string): Record<string, string>[] => {
       }
     } else if (ch === '"') {
       inQuotes = true;
-    } else if (ch === ',') {
+    } else if (ch === delimiter) {
       currentRow.push(currentField.trim());
       currentField = '';
     } else if (ch === '\r' || ch === '\n') {
@@ -119,7 +222,7 @@ const parseCsvTextToRows = (text: string): Record<string, string>[] => {
       }
       currentRow = [];
       currentField = '';
-      if (rows.length > MAX_UPLOAD_ROWS + 1) break;
+      if (rows.length > MAX_UPLOAD_ROWS + 5) break;
     } else {
       currentField += ch;
     }
@@ -132,8 +235,22 @@ const parseCsvTextToRows = (text: string): Record<string, string>[] => {
   }
 
   if (rows.length < 2) return [];
-  const headers = rows[0];
-  return rows.slice(1, MAX_UPLOAD_ROWS + 1).map(row => {
+
+  // Detect header row in first 5 rows in case a title banner precedes the column headers
+  let headerIdx = 0;
+  for (let r = 0; r < Math.min(5, rows.length - 1); r++) {
+    const joined = rows[r].map(c => c.toLowerCase().replace(/[^a-z0-9]/g, '')).join('|');
+    if (
+      (joined.includes('fullname') || joined.includes('name') || joined.includes('coursecode')) &&
+      (joined.includes('email') || joined.includes('mobile') || joined.includes('admission') || joined.includes('department') || joined.includes('coursetitle'))
+    ) {
+      headerIdx = r;
+      break;
+    }
+  }
+
+  const headers = rows[headerIdx];
+  return rows.slice(headerIdx + 1, headerIdx + 1 + MAX_UPLOAD_ROWS).map(row => {
     const obj: Record<string, string> = {};
     headers.forEach((header, idx) => {
       if (header) obj[header] = row[idx] ?? '';
@@ -143,7 +260,7 @@ const parseCsvTextToRows = (text: string): Record<string, string>[] => {
 };
 
 /**
- * Read .xlsx (via ExcelJS) or .csv file into normalized row objects
+ * Read .xlsx (via ExcelJS) or .csv/.tsv file into normalized row objects
  */
 const readSpreadsheetRows = async (file: File): Promise<Record<string, string>[]> => {
   if (file.size > MAX_UPLOAD_BYTES) {
@@ -151,22 +268,57 @@ const readSpreadsheetRows = async (file: File): Promise<Record<string, string>[]
   }
 
   const fileName = (file.name || '').toLowerCase();
-  if (fileName.endsWith('.csv') || file.type === 'text/csv') {
+  if (fileName.endsWith('.csv') || fileName.endsWith('.tsv') || file.type === 'text/csv' || file.type === 'text/tab-separated-values') {
     const text = await file.text();
     return parseCsvTextToRows(text);
   }
 
   const buffer = await file.arrayBuffer();
+  const { default: ExcelJS } = await import('exceljs');
   const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(buffer);
+  try {
+    await workbook.xlsx.load(buffer);
+  } catch (loadErr: any) {
+    if (fileName.endsWith('.xls')) {
+      throw new Error('Legacy binary .xls format is not supported. Please Save As .xlsx (Excel Workbook) or .csv and upload again.');
+    }
+    throw new Error(loadErr?.message || 'Could not read Excel (.xlsx) workbook. Ensure the file is a valid .xlsx or .csv spreadsheet.');
+  }
 
   const worksheet = workbook.worksheets[0];
   if (!worksheet) {
     throw new Error('The Excel workbook contains no readable worksheets.');
   }
 
+  // Locate header row within rows 1..5 (supports sheets with a title banner row above headers)
+  let headerRowNumber = 1;
+  for (let rNum = 1; rNum <= Math.min(5, worksheet.rowCount || 1); rNum++) {
+    const candidateRow = worksheet.getRow(rNum);
+    const cellLabels: string[] = [];
+    candidateRow.eachCell({ includeEmpty: false }, (cell) => {
+      const txt = extractExcelCellString(cell.value).toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (txt) cellLabels.push(txt);
+    });
+    if (cellLabels.length >= 2) {
+      const joined = cellLabels.join('|');
+      if (
+        joined.includes('fullname') ||
+        joined.includes('email') ||
+        joined.includes('mobile') ||
+        joined.includes('department') ||
+        joined.includes('coursecode') ||
+        rNum === 1
+      ) {
+        headerRowNumber = rNum;
+        if (joined.includes('fullname') || joined.includes('email') || joined.includes('department') || joined.includes('coursecode')) {
+          break;
+        }
+      }
+    }
+  }
+
   const headers: Record<number, string> = {};
-  const headerRow = worksheet.getRow(1);
+  const headerRow = worksheet.getRow(headerRowNumber);
   headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
     const label = extractExcelCellString(cell.value);
     if (label) headers[colNumber] = label;
@@ -174,7 +326,7 @@ const readSpreadsheetRows = async (file: File): Promise<Record<string, string>[]
 
   const rows: Record<string, string>[] = [];
   worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-    if (rowNumber === 1) return;
+    if (rowNumber <= headerRowNumber) return;
     if (rows.length >= MAX_UPLOAD_ROWS) return;
 
     const record: Record<string, string> = {};
@@ -282,15 +434,35 @@ export const findDepartment = (
   departments: Department[]
 ): Department | undefined => {
   if (!query) return undefined;
-  const q = query.trim().toLowerCase();
-  return departments.find(
+  const raw = query.trim().toLowerCase();
+  const stripped = raw
+    .replace(/^(department\s+of|dept\.?\s+of|p\.?\s*g\.?\s+department\s+of)\s+/i, '')
+    .trim();
+  const compact = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const qCompact = compact(stripped);
+
+  // 1. Exact ID, code, or name match
+  const exact = departments.find(
     d =>
-      d.id.toLowerCase() === q ||
-      d.code.toLowerCase() === q ||
-      d.name.toLowerCase() === q ||
-      d.name.toLowerCase().includes(q) ||
-      q.includes(d.code.toLowerCase())
+      d.id.toLowerCase() === raw ||
+      d.code.toLowerCase() === raw ||
+      d.name.toLowerCase() === raw ||
+      d.code.toLowerCase() === stripped ||
+      d.name.toLowerCase() === stripped ||
+      (qCompact.length > 0 && (compact(d.name) === qCompact || compact(d.code) === qCompact))
   );
+  if (exact) return exact;
+
+  // 2. Substring / prefix match (guard short codes to prevent false hits)
+  return departments.find(d => {
+    const dName = d.name.toLowerCase();
+    const dCode = d.code.toLowerCase();
+    return (
+      dName.includes(stripped) ||
+      stripped.includes(dName) ||
+      (dCode.length >= 2 && new RegExp(`\\b${dCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(stripped))
+    );
+  });
 };
 
 export const findCategory = (
@@ -316,9 +488,11 @@ export const parseStudentExcelFile = async (
   file: File,
   departments: Department[],
   defaultDepartmentId?: string,
-  defaultYearOfStudy?: number
+  defaultYearOfStudy?: number,
+  existingStudents: Student[] = []
 ): Promise<{ rows: ParsedStudentRow[]; totalRows: number; validCount: number; errorCount: number }> => {
   const rawRows = await readSpreadsheetRows(file);
+  const seenInSheet: Student[] = [];
 
   const rows: ParsedStudentRow[] = rawRows.map((raw, idx) => {
     const rowNum = idx + 2;
@@ -360,16 +534,20 @@ export const parseStudentExcelFile = async (
       ['email', 'emailaddress', 'studentemail', 'mailid']
     );
 
-    const mobileNumber = pickNormalizedValue(
-      normalized,
-      ['mobilenumber', 'mobile', 'phone', 'phonenumber', 'contactnumber', 'mobileno', 'phoneno']
+    const mobileNumber = normalizePhoneDigits(
+      pickNormalizedValue(
+        normalized,
+        ['mobilenumber', 'mobile', 'phone', 'phonenumber', 'contactnumber', 'mobileno', 'phoneno', 'studentmobile'],
+        key => (key.includes('mobile') || key.includes('phone')) && !key.includes('guardian') && !key.includes('parent')
+      )
     );
 
-    const dateOfBirth = pickNormalizedValue(
+    const rawDob = pickNormalizedValue(
       normalized,
-      ['dateofbirth', 'dateofbirthddmmyyyy', 'dateofbirthyyyymmdd', 'dob', 'birthdate'],
-      key => key.startsWith('dateofbirth') || key === 'dob'
+      ['dateofbirthddmmyyy', 'dateofbirthddmmyyyy', 'dateofbirthyyyymmdd', 'dateofbirth', 'dob', 'birthdate'],
+      key => key.startsWith('dateofbirth') || key === 'dob' || key.includes('birthdate')
     );
+    const dateOfBirth = normalizeDateOfBirth(rawDob);
 
     const semesterRaw = pickNormalizedValue(
       normalized,
@@ -420,14 +598,17 @@ export const parseStudentExcelFile = async (
       }
     }
 
-    const admissionBatch = pickNormalizedValue(
+    const rawBatch = pickNormalizedValue(
       normalized,
-      ['admissionbatch', 'batch', 'academicbatch', 'academicsession']
-    ) || '2026-2030';
+      ['admissionbatch', 'batch', 'academicbatch', 'academicsession'],
+      key => key.includes('admissionbatch') || key === 'batch'
+    );
+    const admissionBatch = (rawBatch ? rawBatch.replace(/[–—]/g, '-') : '') || '2026-2030';
 
     const deptQuery = pickNormalizedValue(
       normalized,
       [
+        'nameofdepartment',
         'department',
         'departmentnameorcode',
         'departmentcodeorname',
@@ -439,18 +620,30 @@ export const parseStudentExcelFile = async (
         'branch',
         'programme',
         'program'
-      ]
+      ],
+      key => key.includes('department') || key.includes('dept')
     );
 
-    const gender = pickNormalizedValue(normalized, ['gender', 'sex']);
-    const bloodGroup = pickNormalizedValue(normalized, ['bloodgroup', 'blood']);
+    const gender = normalizeGender(pickNormalizedValue(normalized, ['gender', 'sex']));
+    const bloodGroup = normalizeBloodGroup(pickNormalizedValue(normalized, ['bloodgroup', 'blood']));
     const guardianName = pickNormalizedValue(
       normalized,
-      ['guardianname', 'parentname', 'fathername', 'mothername']
+      ['guardiannameparentname', 'guardianname', 'parentname', 'fathername', 'mothername'],
+      key =>
+        key.includes('guardianname') ||
+        key.includes('parentname') ||
+        (key.includes('guardian') && !key.includes('phone') && !key.includes('mobile') && !key.includes('number'))
     );
-    const guardianPhone = pickNormalizedValue(
-      normalized,
-      ['guardianphone', 'parentphone', 'emergencynumber', 'guardianmobile', 'parentmobile']
+    const guardianPhone = normalizePhoneDigits(
+      pickNormalizedValue(
+        normalized,
+        ['guardianphoneparentphone', 'guardianphone', 'parentphone', 'emergencynumber', 'guardianmobile', 'parentmobile'],
+        key =>
+          key.includes('guardianphone') ||
+          key.includes('parentphone') ||
+          key.includes('guardianmobile') ||
+          key.includes('parentmobile')
+      )
     );
     const address = pickNormalizedValue(normalized, ['address', 'residentialaddress']);
 
@@ -460,7 +653,7 @@ export const parseStudentExcelFile = async (
 
     if (deptQuery) {
       const found = findDepartment(deptQuery, departments);
-      if (found) matchedDept = found;
+      matchedDept = found;
     }
 
     const errors: string[] = [];
@@ -469,14 +662,67 @@ export const parseStudentExcelFile = async (
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.push('Invalid email format');
     if (!matchedDept) errors.push(`Unknown department "${deptQuery || 'None'}"`);
 
+    const cleanRegUpper = universityRegisterNumber.toUpperCase();
+    const cleanAdmUpper = admissionNumber.toUpperCase();
+    const cleanEmailLower = email.toLowerCase();
+    const derivedUsername = cleanRegUpper || cleanAdmUpper;
+
+    if (existingStudents.length > 0) {
+      const existingDup = findDuplicateStudent(
+        {
+          universityRegisterNumber: cleanRegUpper,
+          mobileNumber,
+          email: cleanEmailLower
+        },
+        existingStudents
+      );
+      if (existingDup) {
+        errors.push(existingDup.message);
+      }
+    }
+
+    if (seenInSheet.length > 0) {
+      const sheetDup = findDuplicateStudent(
+        {
+          universityRegisterNumber: cleanRegUpper,
+          mobileNumber,
+          email: cleanEmailLower
+        },
+        seenInSheet
+      );
+      if (sheetDup) {
+        errors.push(`This user already exists in this spreadsheet (${sheetDup.field}: "${sheetDup.value}" repeats ${sheetDup.existingStudent.fullName}).`);
+      }
+    }
+
+    if (cleanRegUpper || cleanEmailLower || mobileNumber) {
+      seenInSheet.push({
+        id: `sheet-row-${rowNum}`,
+        fullName: fullName || `Row ${rowNum}`,
+        universityRegisterNumber: cleanRegUpper || undefined,
+        admissionNumber: cleanAdmUpper,
+        rollNumber,
+        email: cleanEmailLower,
+        username: derivedUsername || undefined,
+        mobileNumber,
+        dateOfBirth,
+        homeDepartmentId: matchedDept?.id || '',
+        programmeId: '',
+        currentSemester,
+        yearOfStudy,
+        admissionBatch,
+        status: 'ACTIVE'
+      });
+    }
+
     return {
       rowIndex: rowNum,
       fullName,
-      universityRegisterNumber: universityRegisterNumber.toUpperCase(),
+      universityRegisterNumber: cleanRegUpper,
       rollNumber,
-      admissionNumber,
-      email: email.toLowerCase(),
-      mobileNumber: mobileNumber.replace(/\D/g, ''),
+      admissionNumber: cleanAdmUpper,
+      email: cleanEmailLower,
+      mobileNumber,
       dateOfBirth,
       currentSemester,
       yearOfStudy,
@@ -620,10 +866,10 @@ export const downloadStudentExcelTemplate = async (
   departments: Department[],
   prefilledDeptName?: string
 ): Promise<void> => {
-  const sampleDeptCode = prefilledDeptName
-    ? (findDepartment(prefilledDeptName, departments)?.code || departments[0]?.code || 'CS')
-    : (departments[0]?.code || 'CS');
+  const matchedPrefill = prefilledDeptName ? findDepartment(prefilledDeptName, departments) : undefined;
+  const sampleDeptName = matchedPrefill?.name || departments[0]?.name || 'Computer Science';
 
+  const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook();
 
   const headers = [
@@ -636,28 +882,28 @@ export const downloadStudentExcelTemplate = async (
     'Date of Birth (DD/MM/YYYY)',
     'Current Semester (1-8)',
     'Admission Batch',
-    'Department Name or Code',
+    'Name of Department',
     'Gender',
     'Blood Group',
-    'Guardian Name',
-    'Guardian Phone'
+    'Guardian Name (Parent Name)',
+    'Guardian Phone (Parent Phone)'
   ];
 
   const sampleRows: (string | number)[][] = [
-    ['Aarav Menon', 'UOK26CS001', 'CS-01', 'ADM202601', 'aarav.menon@college.edu', '9876543210', '15/05/2005', 1, '2026-2030', sampleDeptCode, 'Male', 'O+', 'Rajesh Menon', '9876500001'],
-    ['Ananya Nair', 'UOK26CS002', 'CS-02', 'ADM202602', 'ananya.nair@college.edu', '9876543211', '22/08/2005', 1, '2026-2030', sampleDeptCode, 'Female', 'A+', 'Gopal Nair', '9876500002'],
-    ['Mohammed Fasil', 'UOK26CS003', 'CS-03', 'ADM202603', 'm.fasil@college.edu', '9876543212', '10/01/2005', 1, '2026-2030', sampleDeptCode, 'Male', 'B+', 'Kassim Fasil', '9876500003']
+    ['Aarav Menon', 'UOK26CS001', 'CS-01', 'ADM202601', 'aarav.menon@college.edu', '9876543210', '15/05/2005', 1, '2026-2030', sampleDeptName, 'Male', 'O+', 'Rajesh Menon', '9876500001'],
+    ['Ananya Nair', 'UOK26CS002', 'CS-02', 'ADM202602', 'ananya.nair@college.edu', '9876543211', '22/08/2005', 1, '2026-2030', sampleDeptName, 'Female', 'A+', 'Gopal Nair', '9876500002'],
+    ['Mohammed Fasil', 'UOK26CS003', 'CS-03', 'ADM202603', 'm.fasil@college.edu', '9876543212', '10/01/2005', 1, '2026-2030', sampleDeptName, 'Male', 'B+', 'Kassim Fasil', '9876500003']
   ];
 
   const ws = wb.addWorksheet('Student_Enrollment_Template');
   ws.addRow(headers).font = { bold: true };
   sampleRows.forEach(r => ws.addRow(r.map(v => (typeof v === 'number' ? v : sanitizeSpreadsheetOutputCell(v)))));
-  ws.columns = [22, 26, 14, 16, 28, 16, 24, 20, 16, 24, 12, 12, 20, 16].map(width => ({ width }));
+  ws.columns = [24, 26, 14, 18, 28, 16, 26, 22, 16, 28, 12, 14, 28, 28].map(width => ({ width }));
 
   const wsDept = wb.addWorksheet('Valid_Departments_List');
-  wsDept.addRow(['Department Code', 'Department Full Name', 'Department ID']).font = { bold: true };
-  departments.forEach(d => wsDept.addRow([sanitizeSpreadsheetOutputCell(d.code), sanitizeSpreadsheetOutputCell(d.name), sanitizeSpreadsheetOutputCell(d.id)]));
-  wsDept.columns = [18, 35, 30].map(width => ({ width }));
+  wsDept.addRow(['Department Full Name (Use in Sheet)', 'Department Code', 'Department ID']).font = { bold: true };
+  departments.forEach(d => wsDept.addRow([sanitizeSpreadsheetOutputCell(d.name), sanitizeSpreadsheetOutputCell(d.code), sanitizeSpreadsheetOutputCell(d.id)]));
+  wsDept.columns = [35, 18, 30].map(width => ({ width }));
 
   const wsInst = wb.addWorksheet('Instructions_Read_First');
   wsInst.addRow(['Field Name', 'Required?', 'Description & Allowed Values']).font = { bold: true };
@@ -668,17 +914,17 @@ export const downloadStudentExcelTemplate = async (
     ['Admission Number', 'OPTIONAL', 'College admission register number (e.g. ADM202601)'],
     ['Email Address', 'YES', 'Valid email for student portal access and communications'],
     ['Mobile Number', 'YES', '10-digit primary student contact number'],
-    ['Date of Birth', 'RECOMMENDED', 'Format: DD/MM/YYYY or YYYY-MM-DD. Used for initial onboarding verification.'],
-    ['Current Semester', 'YES', 'Integer from 1 to 8 (e.g. 1 for newly admitted FYUGP students)'],
+    ['Date of Birth (DD/MM/YYYY)', 'RECOMMENDED', 'Format: DD/MM/YYYY or YYYY-MM-DD (also accepts DD/MM/YY). Used for initial onboarding verification.'],
+    ['Current Semester (1-8)', 'YES', 'Integer from 1 to 8 (e.g. 1 for newly admitted FYUGP students)'],
     ['Admission Batch', 'YES', 'Academic batch year string, e.g. 2026-2030'],
-    ['Department Name or Code', 'YES', 'Department code (e.g. CS, ENG, COMMERCE) or Full Name from the Valid_Departments_List tab.'],
+    ['Name of Department', 'YES', 'Department Full Name (e.g. Computer Science) or Code (e.g. CS) from the Valid_Departments_List tab.'],
     ['Gender', 'OPTIONAL', 'Male / Female / Other'],
     ['Blood Group', 'OPTIONAL', 'A+, A-, B+, B-, O+, O-, AB+, AB-'],
-    ['Guardian Name', 'OPTIONAL', 'Parent or guardian full name'],
-    ['Guardian Phone', 'OPTIONAL', 'Parent or guardian emergency contact phone number']
+    ['Guardian Name (Parent Name)', 'OPTIONAL', 'Parent or guardian full name'],
+    ['Guardian Phone (Parent Phone)', 'OPTIONAL', 'Parent or guardian emergency contact phone number']
   ];
   instructions.forEach(r => wsInst.addRow(r));
-  wsInst.columns = [28, 15, 70].map(width => ({ width }));
+  wsInst.columns = [30, 15, 72].map(width => ({ width }));
 
   await downloadExcelWorkbook(wb, 'NSS_Student_Enrollment_Bulk_Template.xlsx');
 };
@@ -691,6 +937,7 @@ export const downloadCourseExcelTemplate = async (
   categories: CourseCategory[]
 ): Promise<void> => {
   const sampleDeptCode = departments[0]?.code || 'CS';
+  const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook();
 
   const headers = [

@@ -116,7 +116,7 @@ export const PrincipalSection: React.FC = () => {
               <div className="pt-2 flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3">
                 <button
                   onClick={() => setIsModalOpen(true)}
-                  className="px-4 py-2.5 sm:px-5 sm:py-3 bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 font-black rounded-xl text-xs sm:text-sm transition-all shadow-md hover:from-amber-300 hover:to-amber-400 flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[40px] sm:min-h-[46px]"
+                  className="px-4 py-2.5 sm:px-5 sm:py-3 bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 font-black rounded-xl text-xs sm:text-sm transition-colors shadow-md hover:from-amber-300 hover:to-amber-400 flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[40px] sm:min-h-[46px]"
                 >
                   <span>Read Full Institutional Directive</span>
                   <ChevronRight className="w-4 h-4 text-slate-950" />
@@ -133,7 +133,7 @@ export const PrincipalSection: React.FC = () => {
 
       {/* Official Letterhead Modal (Modern Executive Theme) */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 overflow-y-auto text-slate-900 dark:text-white">
+        <div className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-3 sm:p-6 overflow-y-auto text-slate-900 dark:text-white">
           <div className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl max-w-2xl w-full p-4 sm:p-8 shadow-2xl border border-slate-200 dark:border-amber-400/30 animate-in fade-in zoom-in-95 duration-200 relative overflow-hidden my-auto max-h-[92vh] flex flex-col">
             <div className="absolute top-0 right-0 w-64 h-64 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
 
@@ -205,7 +205,7 @@ export const PrincipalSection: React.FC = () => {
       {/* Lightbox Modal for Official Portrait Zoom */}
       {isPhotoZoomOpen && !imageHasFailedCompletely && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+          className="fixed inset-0 z-50 bg-slate-950/95 flex items-center justify-center p-4 animate-in fade-in duration-200"
           onClick={() => setIsPhotoZoomOpen(false)}
         >
           <div className="relative max-w-md w-full bg-slate-900 border border-amber-400/30 rounded-3xl overflow-hidden p-3 shadow-2xl" onClick={e => e.stopPropagation()}>

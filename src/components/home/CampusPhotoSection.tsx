@@ -149,7 +149,7 @@ export const CampusPhotoSection: React.FC<CampusPhotoSectionProps> = ({ onLoginC
               </div>
 
               {/* Affiliated to University of Calicut (Very Small) */}
-              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950/80 border border-white/20 text-slate-200 text-[8px] xs:text-[9px] sm:text-[11px] font-medium backdrop-blur-sm">
+              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950/90 border border-white/20 text-slate-200 text-[8px] xs:text-[9px] sm:text-[11px] font-medium">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
                 <span>Affiliated to University of Calicut</span>
               </div>
@@ -160,7 +160,7 @@ export const CampusPhotoSection: React.FC<CampusPhotoSectionProps> = ({ onLoginC
               <button
                 type="button"
                 onClick={onLoginClick}
-                className="px-2.5 py-1.5 sm:px-4 sm:py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 dark:text-slate-950 font-bold rounded-lg text-[11px] sm:text-xs shadow-md transition-all flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer min-h-[32px] sm:min-h-[38px]"
+                className="px-2.5 py-1.5 sm:px-4 sm:py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 dark:text-slate-950 font-bold rounded-lg text-[11px] sm:text-xs shadow-md transition-[background-color,transform] duration-150 flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer min-h-[32px] sm:min-h-[38px]"
               >
                 <LogIn className="w-3.5 h-3.5 text-slate-950 dark:text-slate-950" />
                 <span>Login to ERP Portal</span>
@@ -169,7 +169,7 @@ export const CampusPhotoSection: React.FC<CampusPhotoSectionProps> = ({ onLoginC
 
               <a
                 href="#academic-excellence"
-                className="px-2.5 py-1.5 sm:px-4 sm:py-2 bg-slate-900/85 hover:bg-slate-800 text-white rounded-lg text-[11px] sm:text-xs font-medium border border-white/20 transition-all flex items-center justify-center gap-1.5 min-h-[32px] sm:min-h-[38px] backdrop-blur-sm"
+                className="px-2.5 py-1.5 sm:px-4 sm:py-2 bg-slate-900/95 hover:bg-slate-800 text-white rounded-lg text-[11px] sm:text-xs font-medium border border-white/20 transition-colors flex items-center justify-center gap-1.5 min-h-[32px] sm:min-h-[38px]"
               >
                 <GraduationCap className="w-3.5 h-3.5 text-amber-300" />
                 <span>Academic Honours</span>
@@ -184,7 +184,7 @@ export const CampusPhotoSection: React.FC<CampusPhotoSectionProps> = ({ onLoginC
           type="button"
           onClick={handlePrevSlide}
           aria-label="Previous Slide"
-          className="absolute left-2 sm:left-6 top-1/2 -translate-y-1/2 z-30 w-8 h-8 sm:w-12 sm:h-12 rounded-full bg-slate-950/70 hover:bg-amber-400 text-white hover:text-slate-950 border border-white/20 hover:border-amber-400 flex items-center justify-center transition-all duration-200 backdrop-blur-md shadow-2xl cursor-pointer active:scale-90"
+          className="absolute left-2 sm:left-6 top-1/2 -translate-y-1/2 z-30 w-8 h-8 sm:w-12 sm:h-12 rounded-full bg-slate-950/85 hover:bg-amber-400 text-white hover:text-slate-950 border border-white/20 hover:border-amber-400 flex items-center justify-center transition-[background-color,color,border-color,transform] duration-200 shadow-2xl cursor-pointer active:scale-90"
         >
           <ChevronLeft className="w-4 h-4 sm:w-6 sm:h-6" />
         </button>
@@ -193,7 +193,7 @@ export const CampusPhotoSection: React.FC<CampusPhotoSectionProps> = ({ onLoginC
           type="button"
           onClick={handleNextSlide}
           aria-label="Next Slide"
-          className="absolute right-2 sm:right-6 top-1/2 -translate-y-1/2 z-30 w-8 h-8 sm:w-12 sm:h-12 rounded-full bg-slate-950/70 hover:bg-amber-400 text-white hover:text-slate-950 border border-white/20 hover:border-amber-400 flex items-center justify-center transition-all duration-200 backdrop-blur-md shadow-2xl cursor-pointer active:scale-90"
+          className="absolute right-2 sm:right-6 top-1/2 -translate-y-1/2 z-30 w-8 h-8 sm:w-12 sm:h-12 rounded-full bg-slate-950/85 hover:bg-amber-400 text-white hover:text-slate-950 border border-white/20 hover:border-amber-400 flex items-center justify-center transition-[background-color,color,border-color,transform] duration-200 shadow-2xl cursor-pointer active:scale-90"
         >
           <ChevronRight className="w-4 h-4 sm:w-6 sm:h-6" />
         </button>

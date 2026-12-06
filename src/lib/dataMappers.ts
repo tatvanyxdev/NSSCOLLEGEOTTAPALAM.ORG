@@ -93,9 +93,12 @@ export const mapStudentFromDb = (row: any): Student => ({
 
 export const mapFacultyFromDb = (row: any): Faculty => ({
   id: row.id,
+  authUserId: row.auth_user_id || row.authUserId || undefined,
   employeeId: row.employee_id || row.employee_code || row.employeeId || row.pen_number || '',
-  fullName: row.full_name || row.fullName || '',
+  employeeCode: row.employee_code || row.employee_id || row.employeeCode || row.pen_number || '',
+  fullName: row.full_name || row.name || row.fullName || '',
   email: row.email || '',
+  mobileNumber: row.mobile_number || row.phone || row.phone_number || row.mobileNumber || '',
   phoneNumber: row.phone || row.mobile_number || row.phone_number || row.phoneNumber || '',
   phone: row.phone || row.mobile_number || row.phone_number || row.phoneNumber || '',
   departmentId: row.department_id || row.departmentId || '',
@@ -104,6 +107,8 @@ export const mapFacultyFromDb = (row: any): Faculty => ({
   profileImageUrl: row.profile_photo_url || row.profile_image_url || row.profileImageUrl || '',
   username: row.username || row.user_name || '',
   password: '',
+  googleEmail: row.google_email || row.googleEmail || undefined,
+  googleUid: row.google_uid || row.googleUid || undefined,
   roles: Array.isArray(row.roles) ? row.roles : typeof row.roles === 'string' ? JSON.parse(row.roles) : ['TEACHER'],
   status: row.status || (row.is_active ? 'ACTIVE' : 'INACTIVE'),
   isActive: row.is_active !== undefined ? row.is_active : row.isActive !== undefined ? row.isActive : true

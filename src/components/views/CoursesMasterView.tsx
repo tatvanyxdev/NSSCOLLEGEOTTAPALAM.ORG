@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { can } from '../../config/permissions';
 import { Modal, Badge } from '../common/UIComponents';
-import { Course, CourseGroup } from '../../types';
+import { PaginationBar } from '../common/PaginationBar';
+import { Course, CourseCategory, CourseGroup, CourseOffering, Department } from '../../types';
 import { BookOpen, Plus, Edit2, Trash2, Layers, Search, Filter, Users, Building, FileSpreadsheet, Sparkles } from 'lucide-react';
 import { BulkCourseUploadModal } from '../modals/BulkCourseUploadModal';
 import { ProvisionalCourseMappingModal } from '../faculty/ProvisionalCourseMappingModal';
@@ -55,6 +56,10 @@ export const CoursesMasterView: React.FC = () => {
   const [filterDept, setFilterDept] = useState<string>(isHOD && hodDeptId ? hodDeptId : 'ALL');
   const [filterCat, setFilterCat] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const PAGE_SIZE = 48;
+  const [page, setPage] = useState(1);
+  const [showAllCourses, setShowAllCourses] = useState(false);
 
   const [isAddCourseOpen, setIsAddCourseOpen] = useState(false);
   const [isBulkCourseUploadOpen, setIsBulkCourseUploadOpen] = useState(false);
@@ -85,14 +90,47 @@ export const CoursesMasterView: React.FC = () => {
   const [practicalHours, setPracticalHours] = useState(1);
   const [semester, setSemester] = useState(1);
 
-  const filteredCourses = courses.filter(c => {
-    const matchesDept = filterDept === 'ALL' || c.departmentId === filterDept;
-    const matchesCat = filterCat === 'ALL' || c.categoryId === filterCat;
-    const matchesSearch =
-      c.courseTitle.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.courseCode.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesDept && matchesCat && matchesSearch;
-  });
+  const deptMap = useMemo(() => new Map<string, Department>(departments.map(d => [d.id, d])), [departments]);
+  const catMap = useMemo(() => new Map<string, CourseCategory>(courseCategories.map(c => [c.id, c])), [courseCategories]);
+  const offeringByCourseMap = useMemo(() => {
+    const map = new Map<string, CourseOffering>();
+    courseOfferings.forEach(o => {
+      if (!map.has(o.courseId)) map.set(o.courseId, o);
+    });
+    return map;
+  }, [courseOfferings]);
+  const groupsByOfferingMap = useMemo(() => {
+    const map = new Map<string, CourseGroup[]>();
+    courseGroups.forEach(g => {
+      const list = map.get(g.courseOfferingId) || [];
+      list.push(g);
+      map.set(g.courseOfferingId, list);
+    });
+    return map;
+  }, [courseGroups]);
+
+  const filteredCourses = useMemo(() => {
+    const q = deferredSearchQuery.toLowerCase().trim();
+    return courses.filter(c => {
+      const matchesDept = filterDept === 'ALL' || c.departmentId === filterDept;
+      const matchesCat = filterCat === 'ALL' || c.categoryId === filterCat;
+      const matchesSearch =
+        !q ||
+        c.courseTitle.toLowerCase().includes(q) ||
+        c.courseCode.toLowerCase().includes(q);
+      return matchesDept && matchesCat && matchesSearch;
+    });
+  }, [courses, filterDept, filterCat, deferredSearchQuery]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [filterDept, filterCat, deferredSearchQuery]);
+
+  const paginatedCourses = useMemo(() => {
+    if (showAllCourses) return filteredCourses;
+    const start = (page - 1) * PAGE_SIZE;
+    return filteredCourses.slice(start, start + PAGE_SIZE);
+  }, [filteredCourses, page, showAllCourses]);
 
   const handleOpenAddCourse = () => {
     if (!canCreate) return;
@@ -361,17 +399,18 @@ export const CoursesMasterView: React.FC = () => {
           )}
         </div>
       ) : (
+        <div className="space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {filteredCourses.map(course => {
-          const dept = departments.find(d => d.id === course.departmentId);
-          const cat = courseCategories.find(c => c.id === course.categoryId);
-          const offering = courseOfferings.find(o => o.courseId === course.id);
-          const groups = courseGroups.filter(g => g.courseOfferingId === offering?.id);
+        {paginatedCourses.map(course => {
+          const dept = deptMap.get(course.departmentId);
+          const cat = catMap.get(course.categoryId);
+          const offering = offeringByCourseMap.get(course.id);
+          const groups = offering ? groupsByOfferingMap.get(offering.id) || [] : [];
 
           return (
             <div
               key={course.id}
-              className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between"
+              className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs hover:shadow-md transition-shadow flex flex-col justify-between"
             >
               <div>
                 <div className="flex items-start justify-between gap-2">
@@ -479,7 +518,19 @@ export const CoursesMasterView: React.FC = () => {
             </div>
           );
         })}
-      </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+          <PaginationBar
+            totalItems={filteredCourses.length}
+            page={page}
+            pageSize={PAGE_SIZE}
+            showAll={showAllCourses}
+            onPageChange={setPage}
+            onToggleShowAll={() => setShowAllCourses(prev => !prev)}
+            itemLabel="courses"
+          />
+        </div>
+        </div>
       )}
 
       {/* Add / Edit Course Modal */}

@@ -322,9 +322,12 @@ export interface ComputeReportInput {
   programmeId: string;
   semesterNumber: number | 'ALL';
   courseGroupId: string;
+  periodId?: string;
   searchQuery: string;
   statusFilter: 'ALL' | 'SHORTAGE' | 'WARNING' | 'ELIGIBLE';
   facultyScopeId?: string;
+  strictFacultyOnly?: boolean;
+  cohortStudentIds?: string[];
   settings: SystemSettings;
   departments: Department[];
   programmes: Programme[];
@@ -344,6 +347,39 @@ export interface ComputeReportInput {
   specialAttendanceRecords: SpecialAttendanceRecord[];
 }
 
+export function getFacultyAssignedPeriods(
+  facultyId: string | undefined,
+  timetablePeriods: TimetablePeriod[],
+  timetableEntries: TimetableEntry[],
+  classSessions: ClassSession[]
+): TimetablePeriod[] {
+  const teachingPeriods = timetablePeriods
+    .filter(p => !p.isBreak && p.periodNumber !== 0)
+    .sort((a, b) => a.periodNumber - b.periodNumber);
+
+  if (!facultyId) return teachingPeriods;
+
+  const assignedPeriodIds = new Set<string>();
+  timetableEntries.forEach(te => {
+    if (te.isActive !== false && te.facultyId === facultyId && te.periodId) {
+      assignedPeriodIds.add(te.periodId);
+    }
+  });
+  classSessions.forEach(s => {
+    if (
+      s.status !== 'CANCELLED' &&
+      (s.facultyId === facultyId || s.substituteFacultyId === facultyId) &&
+      s.periodId
+    ) {
+      assignedPeriodIds.add(s.periodId);
+    }
+  });
+
+  if (assignedPeriodIds.size === 0) return teachingPeriods;
+  const filtered = teachingPeriods.filter(p => assignedPeriodIds.has(p.id));
+  return filtered.length > 0 ? filtered : teachingPeriods;
+}
+
 export function buildAggregatedAttendanceReport(input: ComputeReportInput): AggregatedAttendanceReport {
   const {
     mode,
@@ -355,9 +391,12 @@ export function buildAggregatedAttendanceReport(input: ComputeReportInput): Aggr
     programmeId,
     semesterNumber,
     courseGroupId,
+    periodId = 'ALL',
     searchQuery,
     statusFilter,
     facultyScopeId,
+    strictFacultyOnly = false,
+    cohortStudentIds,
     settings,
     departments,
     programmes,
@@ -407,75 +446,10 @@ export function buildAggregatedAttendanceReport(input: ComputeReportInput): Aggr
 
   const uniqueClassSessions = deduplicateClassSessions(classSessions);
 
-  // Helper: determine if a course group matches academic filters
-  const doesGroupMatchScope = (groupId: string): boolean => {
-    if (courseGroupId !== 'ALL' && groupId !== courseGroupId) return false;
-    const grp = groupMap.get(groupId);
-    const off = grp ? offeringMap.get(grp.courseOfferingId) : undefined;
-    const crs = off ? courseMap.get(off.courseId) : undefined;
-    const effDept = off?.departmentId || crs?.departmentId;
-    const effSem = off?.semesterNumber;
+  const activePeriodId = periodId && periodId !== 'ALL' ? periodId : null;
+  const cohortStudentIdSet = cohortStudentIds && cohortStudentIds.length > 0 ? new Set(cohortStudentIds) : null;
 
-    if (departmentId !== 'ALL' && effDept && effDept !== departmentId) return false;
-    if (semesterNumber !== 'ALL' && effSem && effSem !== semesterNumber) return false;
-
-    if (teacherAllowedGroupIds) {
-      const teachesSession = uniqueClassSessions.some(
-        s =>
-          s.courseGroupId === groupId &&
-          (s.facultyId === facultyScopeId || s.substituteFacultyId === facultyScopeId)
-      );
-      if (!teacherAllowedGroupIds.has(groupId) && !teachesSession) return false;
-    }
-    return true;
-  };
-
-  // 1. Scope sessions in dateWindow + academic scope
-  const matchingSessions = uniqueClassSessions
-    .filter(s => {
-      if (s.status === 'CANCELLED') return false;
-      const pObj = periodMap.get(s.periodId);
-      if (pObj?.isBreak || pObj?.periodNumber === 0) return false;
-      if (!s.attendanceSubmitted && s.status !== 'CONDUCTED' && s.status !== 'COMPLETED') return false;
-      if (!isDateInWindow(s.date, dateWindow.startDate, dateWindow.endDate)) return false;
-
-      if (facultyScopeId && s.facultyId !== facultyScopeId && s.substituteFacultyId !== facultyScopeId) {
-        if (!teacherAllowedGroupIds?.has(s.courseGroupId)) return false;
-      }
-
-      if (courseGroupId !== 'ALL' && s.courseGroupId !== courseGroupId) return false;
-
-      const off = offeringMap.get(s.courseOfferingId);
-      const crs = off ? courseMap.get(off.courseId) : undefined;
-      const effDept = off?.departmentId || crs?.departmentId;
-      const effSem = off?.semesterNumber;
-
-      if (departmentId !== 'ALL' && effDept && effDept !== departmentId) return false;
-      if (semesterNumber !== 'ALL' && effSem && effSem !== semesterNumber) return false;
-
-      // If programmeId is filtered, ensure at least one registered/participating student or department matches
-      if (programmeId !== 'ALL') {
-        const prog = progMap.get(programmeId);
-        const hasRegisteredFromProg = studentCourseRegistrations.some(reg => {
-          if (reg.courseGroupId !== s.courseGroupId) return false;
-          const stu = studentMap.get(reg.studentId);
-          return stu?.programmeId === programmeId;
-        });
-        if (!hasRegisteredFromProg && prog?.departmentId && effDept && prog.departmentId !== effDept) {
-          return false;
-        }
-      }
-
-      return true;
-    })
-    .sort((a, b) => {
-      if (a.date !== b.date) return b.date.localeCompare(a.date);
-      const pa = periodMap.get(a.periodId)?.periodNumber ?? 99;
-      const pb = periodMap.get(b.periodId)?.periodNumber ?? 99;
-      return pa - pb;
-    });
-
-  // Index attendance records by sessionId -> studentId -> AttendanceRecord
+  // Index attendance records early so session & student scoping can inspect marks
   const recordsBySessionAndStudent = new Map<string, Map<string, AttendanceRecord>>();
   const recordsBySession = new Map<string, AttendanceRecord[]>();
   attendanceRecords.forEach(rec => {
@@ -491,29 +465,161 @@ export function buildAggregatedAttendanceReport(input: ComputeReportInput): Aggr
     recordsBySession.set(rec.classSessionId, arr);
   });
 
+  // Helper: determine if a course group matches academic filters
+  const doesGroupMatchScope = (groupId: string): boolean => {
+    if (courseGroupId !== 'ALL' && groupId !== courseGroupId) return false;
+    const grp = groupMap.get(groupId);
+    const off = grp ? offeringMap.get(grp.courseOfferingId) : undefined;
+    const crs = off ? courseMap.get(off.courseId) : undefined;
+    const effDept = off?.departmentId || crs?.departmentId;
+    const effSem = off?.semesterNumber;
+
+    if (!cohortStudentIdSet) {
+      if (departmentId !== 'ALL' && effDept && effDept !== departmentId) return false;
+      if (semesterNumber !== 'ALL' && effSem && effSem !== semesterNumber) return false;
+    }
+
+    if (teacherAllowedGroupIds) {
+      const teachesSession = uniqueClassSessions.some(
+        s =>
+          s.courseGroupId === groupId &&
+          (s.facultyId === facultyScopeId || s.substituteFacultyId === facultyScopeId)
+      );
+      if (!teacherAllowedGroupIds.has(groupId) && !teachesSession) return false;
+    }
+    return true;
+  };
+
+  // 1. Scope sessions in dateWindow + academic scope + period + cohort/teacher scope
+  const matchingSessions = uniqueClassSessions
+    .filter(s => {
+      if (s.status === 'CANCELLED') return false;
+      const pObj = periodMap.get(s.periodId);
+      if (pObj?.isBreak || pObj?.periodNumber === 0) return false;
+      if (!s.attendanceSubmitted && s.status !== 'CONDUCTED' && s.status !== 'COMPLETED') return false;
+      if (!isDateInWindow(s.date, dateWindow.startDate, dateWindow.endDate)) return false;
+      if (activePeriodId && s.periodId !== activePeriodId) return false;
+
+      if (facultyScopeId) {
+        const matchesSessionActor =
+          s.facultyId === facultyScopeId || s.substituteFacultyId === facultyScopeId;
+        if (strictFacultyOnly) {
+          const matchesMyTimetableSlot =
+            Boolean(s.timetableEntryId) &&
+            timetableEntries.some(
+              te => te.id === s.timetableEntryId && te.facultyId === facultyScopeId
+            );
+          if (!matchesSessionActor && !matchesMyTimetableSlot) return false;
+        } else if (!matchesSessionActor && !teacherAllowedGroupIds?.has(s.courseGroupId)) {
+          return false;
+        }
+      }
+
+      if (courseGroupId !== 'ALL' && s.courseGroupId !== courseGroupId) return false;
+
+      const off = offeringMap.get(s.courseOfferingId);
+      const crs = off ? courseMap.get(off.courseId) : undefined;
+      const effDept = off?.departmentId || crs?.departmentId;
+      const effSem = off?.semesterNumber;
+
+      if (cohortStudentIdSet) {
+        const hasCohortMark = (recordsBySession.get(s.id) || []).some(r =>
+          cohortStudentIdSet.has(r.studentId)
+        );
+        const hasCohortReg = studentCourseRegistrations.some(
+          reg => reg.courseGroupId === s.courseGroupId && cohortStudentIdSet.has(reg.studentId)
+        );
+        if (!hasCohortMark && !hasCohortReg) return false;
+      } else {
+        if (departmentId !== 'ALL' && effDept && effDept !== departmentId) return false;
+        if (semesterNumber !== 'ALL' && effSem && effSem !== semesterNumber) return false;
+
+        // If programmeId is filtered, ensure at least one registered/participating student or department matches
+        if (programmeId !== 'ALL') {
+          const prog = progMap.get(programmeId);
+          const hasRegisteredFromProg = studentCourseRegistrations.some(reg => {
+            if (reg.courseGroupId !== s.courseGroupId) return false;
+            const stu = studentMap.get(reg.studentId);
+            return stu?.programmeId === programmeId;
+          });
+          if (!hasRegisteredFromProg && prog?.departmentId && effDept && prog.departmentId !== effDept) {
+            return false;
+          }
+        }
+      }
+
+      return true;
+    })
+    .sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      const pa = periodMap.get(a.periodId)?.periodNumber ?? 99;
+      const pb = periodMap.get(b.periodId)?.periodNumber ?? 99;
+      return pa - pb;
+    });
+
+  const matchingSessionGroupIds = new Set(matchingSessions.map(s => s.courseGroupId));
+  const scheduledPeriodGroupIds = activePeriodId
+    ? new Set(
+        timetableEntries
+          .filter(
+            te =>
+              te.isActive !== false &&
+              te.periodId === activePeriodId &&
+              (!facultyScopeId || te.facultyId === facultyScopeId)
+          )
+          .map(te => te.courseGroupId)
+      )
+    : null;
+
   // 2. Scope students
   const q = searchQuery.trim().toLowerCase();
   const baseScopedStudents = students.filter(s => {
-    if (departmentId !== 'ALL' && s.homeDepartmentId !== departmentId) return false;
-    if (programmeId !== 'ALL' && s.programmeId !== programmeId) return false;
-    if (semesterNumber !== 'ALL' && Number(s.currentSemester) !== Number(semesterNumber)) return false;
+    if (cohortStudentIdSet) {
+      if (!cohortStudentIdSet.has(s.id)) return false;
+      if (courseGroupId !== 'ALL') {
+        const isReg = studentCourseRegistrations.some(
+          r => r.studentId === s.id && r.courseGroupId === courseGroupId
+        );
+        if (!isReg) return false;
+      }
+    } else {
+      if (departmentId !== 'ALL' && s.homeDepartmentId !== departmentId) return false;
+      if (programmeId !== 'ALL' && s.programmeId !== programmeId) return false;
+      if (semesterNumber !== 'ALL' && Number(s.currentSemester) !== Number(semesterNumber)) return false;
 
-    if (courseGroupId !== 'ALL') {
-      const isReg = studentCourseRegistrations.some(
-        r => r.studentId === s.id && r.courseGroupId === courseGroupId
-      );
-      if (!isReg) return false;
-    }
+      if (courseGroupId !== 'ALL') {
+        const isReg = studentCourseRegistrations.some(
+          r => r.studentId === s.id && r.courseGroupId === courseGroupId
+        );
+        if (!isReg) return false;
+      }
 
-    if (facultyScopeId) {
-      const registeredGroupIds = studentCourseRegistrations
-        .filter(r => r.studentId === s.id)
-        .map(r => r.courseGroupId);
-      const teachesStudent = registeredGroupIds.some(gid => teacherAllowedGroupIds?.has(gid));
-      const markedInSessions = matchingSessions.some(sess =>
-        recordsBySessionAndStudent.get(sess.id)?.has(s.id)
-      );
-      if (!teachesStudent && !markedInSessions) return false;
+      if (facultyScopeId) {
+        const registeredGroupIds = studentCourseRegistrations
+          .filter(r => r.studentId === s.id)
+          .map(r => r.courseGroupId);
+        const teachesStudent = registeredGroupIds.some(gid => teacherAllowedGroupIds?.has(gid));
+        const markedInSessions = matchingSessions.some(sess =>
+          recordsBySessionAndStudent.get(sess.id)?.has(s.id)
+        );
+        if (!teachesStudent && !markedInSessions) return false;
+      }
+
+      if (activePeriodId) {
+        const isMarkedInPeriod = matchingSessions.some(sess =>
+          recordsBySessionAndStudent.get(sess.id)?.has(s.id)
+        );
+        const targetGroups =
+          matchingSessionGroupIds.size > 0
+            ? matchingSessionGroupIds
+            : scheduledPeriodGroupIds || new Set<string>();
+        const isRegInPeriodGroup =
+          targetGroups.size > 0 &&
+          studentCourseRegistrations.some(
+            r => r.studentId === s.id && targetGroups.has(r.courseGroupId)
+          );
+        if (!isMarkedInPeriod && !isRegInPeriodGroup) return false;
+      }
     }
 
     if (q) {
@@ -577,7 +683,11 @@ export function buildAggregatedAttendanceReport(input: ComputeReportInput): Aggr
     const courseRows: ScopedCourseAttendanceRow[] = [];
 
     // Include registered groups + any session where student was explicitly marked
-    const regGroupIds = new Set(stuRegs.map(r => r.courseGroupId));
+    const regGroupIds = new Set(
+      activePeriodId
+        ? stuRegs.map(r => r.courseGroupId).filter(gid => sessionsByGroup.has(gid))
+        : stuRegs.map(r => r.courseGroupId)
+    );
     matchingSessions.forEach(sess => {
       if (!regGroupIds.has(sess.courseGroupId) && recordsBySessionAndStudent.get(sess.id)?.has(stu.id)) {
         regGroupIds.add(sess.courseGroupId);
@@ -668,7 +778,11 @@ export function buildAggregatedAttendanceReport(input: ComputeReportInput): Aggr
       // Approved special attendance on scheduled periods where no normal session ran
       const grpTimetable = timetableEntries.filter(te => te.courseGroupId === gid);
       stuSpecial
-        .filter(sr => approvedEventIds.has(sr.eventId))
+        .filter(
+          sr =>
+            approvedEventIds.has(sr.eventId) &&
+            (!activePeriodId || sr.periodId === activePeriodId)
+        )
         .forEach(sr => {
           const srDateClean = String(sr.date || '').slice(0, 10);
           const alreadyInSession = grpSessions.some(s => s.date === srDateClean && s.periodId === sr.periodId);
@@ -1002,7 +1116,7 @@ export function buildAggregatedAttendanceReport(input: ComputeReportInput): Aggr
     return pa - pb;
   });
 
-  const matrixSessions = sessionsChronological.slice(-45);
+  const matrixSessions = sessionsChronological.slice(-180);
   const matrixColumns: RegisterMatrixColumn[] = matrixSessions.map(sess => {
     const off = offeringMap.get(sess.courseOfferingId);
     const crs = off ? courseMap.get(off.courseId) : undefined;

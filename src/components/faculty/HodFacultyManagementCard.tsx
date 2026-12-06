@@ -2,25 +2,20 @@ import React, { useState, useMemo } from 'react';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { UserRole, Faculty } from '../../types';
+import { can } from '../../config/permissions';
 import { TeacherReassignmentModal } from './TeacherReassignmentModal';
 import {
   UserCheck,
   Plus,
   Users,
   Clock,
-  BookOpen,
   AlertCircle,
   CheckCircle2,
   Mail,
   Phone,
-  Copy,
-  Check,
-  Building,
   RefreshCw,
-  KeyRound,
   ShieldCheck,
-  ChevronRight,
-  Send
+  ChevronRight
 } from 'lucide-react';
 
 function randomDigits(length: number): string {
@@ -48,7 +43,7 @@ export const HodFacultyManagementCard: React.FC<HodFacultyManagementCardProps> =
   } = useCollegeData();
 
   const { user, activeRole } = useAuth();
-  const isHOD = activeRole === 'HOD';
+  const canEnrollStaff = can(activeRole, 'faculty', 'create');
 
   // Identify HOD's department
   const currentFaculty = useMemo(() => {
@@ -95,9 +90,7 @@ export const HodFacultyManagementCard: React.FC<HodFacultyManagementCardProps> =
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [createdTeacherInfo, setCreatedTeacherInfo] = useState<{
     teacher: Faculty;
-    tempPass: string;
   } | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Reassignment Modal State
   const [reassignGroupId, setReassignGroupId] = useState<string | null>(null);
@@ -207,8 +200,7 @@ export const HodFacultyManagementCard: React.FC<HodFacultyManagementCardProps> =
       }
 
       setCreatedTeacherInfo({
-        teacher: res.data,
-        tempPass: res.tempPassword || ''
+        teacher: res.data
       });
 
       // Clear fields
@@ -238,12 +230,6 @@ export const HodFacultyManagementCard: React.FC<HodFacultyManagementCardProps> =
     }
   };
 
-  const handleCopyCredentials = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2500);
-  };
-
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
       {/* Header */}
@@ -262,7 +248,7 @@ export const HodFacultyManagementCard: React.FC<HodFacultyManagementCardProps> =
               </span>
             </div>
             <p className="text-xs text-slate-500 font-medium">
-              Invite teachers, manage department credentials, assign course groups & maintain historical continuity
+              View department faculty, assign course groups & maintain historical continuity
             </p>
           </div>
         </div>
@@ -295,32 +281,36 @@ export const HodFacultyManagementCard: React.FC<HodFacultyManagementCardProps> =
           <span>Existing Faculty ({deptFaculty.length})</span>
         </button>
 
-        <button
-          onClick={() => setActiveTab('INVITE')}
-          className={`pb-2.5 px-3 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap ${
-            activeTab === 'INVITE'
-              ? 'border-indigo-600 text-indigo-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>Add / Invite Teacher</span>
-        </button>
+        {canEnrollStaff && (
+          <>
+            <button
+              onClick={() => setActiveTab('INVITE')}
+              className={`pb-2.5 px-3 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                activeTab === 'INVITE'
+                  ? 'border-indigo-600 text-indigo-700'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add / Invite Teacher</span>
+            </button>
 
-        <button
-          onClick={() => {
-            setActiveTab('PENDING_INVITES');
-            setCreatedTeacherInfo(null);
-          }}
-          className={`pb-2.5 px-3 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap ${
-            activeTab === 'PENDING_INVITES'
-              ? 'border-indigo-600 text-indigo-700'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <Clock className="w-3.5 h-3.5" />
-          <span>Pending Invitations ({pendingInvitations.length})</span>
-        </button>
+            <button
+              onClick={() => {
+                setActiveTab('PENDING_INVITES');
+                setCreatedTeacherInfo(null);
+              }}
+              className={`pb-2.5 px-3 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                activeTab === 'PENDING_INVITES'
+                  ? 'border-indigo-600 text-indigo-700'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>Pending Invitations ({pendingInvitations.length})</span>
+            </button>
+          </>
+        )}
 
         <button
           onClick={() => {
@@ -356,38 +346,17 @@ export const HodFacultyManagementCard: React.FC<HodFacultyManagementCardProps> =
       {/* Tab Panels */}
       <div className="p-4 sm:p-5">
         {/* TAB 1: ADD / INVITE TEACHER */}
-        {activeTab === 'INVITE' && (
+        {canEnrollStaff && activeTab === 'INVITE' && (
           <div className="max-w-2xl space-y-4">
             {createdTeacherInfo && (
-              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2">
+              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-1.5">
                 <div className="flex items-center gap-2 text-emerald-800 font-bold text-sm">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
                   <span>Teacher Account Enrolled Successfully!</span>
                 </div>
                 <p className="text-xs text-emerald-700">
-                  Account provisioned for <strong className="font-bold">{createdTeacherInfo.teacher.fullName}</strong>. 
-                  Share the activation credentials below. The teacher will be prompted to set a permanent password at first login.
+                  Account provisioned for <strong className="font-bold">{createdTeacherInfo.teacher.fullName}</strong> ({createdTeacherInfo.teacher.email}).
                 </p>
-
-                <div className="p-3 bg-white rounded-lg border border-emerald-200 text-xs font-mono space-y-1 text-slate-800">
-                  <div className="flex items-center justify-between">
-                    <span>Username: <strong className="text-indigo-700">{createdTeacherInfo.teacher.username}</strong></span>
-                    <button
-                      onClick={() =>
-                        handleCopyCredentials(
-                          `NSS College Ottapalam Portal Login\nTeacher: ${createdTeacherInfo.teacher.fullName}\nUsername: ${createdTeacherInfo.teacher.username}\nTemporary Password: ${createdTeacherInfo.tempPass}\nPortal URL: ${window.location.origin}`,
-                          'temp-invite'
-                        )
-                      }
-                      className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-sans font-bold flex items-center gap-1"
-                    >
-                      {copiedId === 'temp-invite' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                      <span>Copy Credentials</span>
-                    </button>
-                  </div>
-                  <div>Temporary Password: <strong className="text-emerald-700">{createdTeacherInfo.tempPass}</strong></div>
-                  <div>Official Email: {createdTeacherInfo.teacher.email}</div>
-                </div>
               </div>
             )}
 
@@ -537,7 +506,7 @@ export const HodFacultyManagementCard: React.FC<HodFacultyManagementCardProps> =
                   ) : (
                     <>
                       <UserCheck className="w-3.5 h-3.5" />
-                      <span>Provision Teacher & Generate Credentials</span>
+                      <span>Enroll Department Teacher</span>
                     </>
                   )}
                 </button>
@@ -610,18 +579,6 @@ export const HodFacultyManagementCard: React.FC<HodFacultyManagementCardProps> =
                       <span className="font-bold text-indigo-700">
                         {assignedGroups.length} Subject{assignedGroups.length === 1 ? '' : 's'}
                       </span>
-                      <button
-                        onClick={() =>
-                          handleCopyCredentials(
-                            `Teacher: ${f.fullName}\nUsername: ${f.username || f.email.split('@')[0]}\nEmail: ${f.email}\nPassword: Protected (reset via Super Admin Credentials Directory)\nPortal URL: ${window.location.origin}`,
-                            f.id
-                          )
-                        }
-                        className="px-2 py-1 rounded bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold flex items-center gap-1"
-                      >
-                        {copiedId === f.id ? <Check className="w-3 h-3 text-emerald-600" /> : <KeyRound className="w-3 h-3" />}
-                        <span>Credentials</span>
-                      </button>
                     </div>
                   </div>
                 );
@@ -631,20 +588,20 @@ export const HodFacultyManagementCard: React.FC<HodFacultyManagementCardProps> =
         )}
 
         {/* TAB 3: PENDING INVITATIONS */}
-        {activeTab === 'PENDING_INVITES' && (
+        {canEnrollStaff && activeTab === 'PENDING_INVITES' && (
           <div>
             {pendingInvitations.length === 0 ? (
               <div className="text-center py-8 bg-slate-50/60 rounded-xl border border-dashed border-slate-200">
                 <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
                 <h4 className="text-xs font-bold text-slate-800">No Pending Activations</h4>
-                <p className="text-[11px] text-slate-500">All invited faculty have established their portal credentials.</p>
+                <p className="text-[11px] text-slate-500">All invited faculty have completed account activation.</p>
               </div>
             ) : (
               <div className="space-y-3">
                 <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs flex items-center gap-2">
                   <Clock className="w-4 h-4 text-amber-700 shrink-0" />
                   <span>
-                    These teachers were invited or provisioned with temporary passwords. Once they log in and change their password, they will be fully verified.
+                    These teachers are pending first-login password setup.
                   </span>
                 </div>
 
@@ -657,23 +614,10 @@ export const HodFacultyManagementCard: React.FC<HodFacultyManagementCardProps> =
                       <div>
                         <span className="font-bold text-slate-900 block">{inv.fullName}</span>
                         <span className="text-[11px] text-slate-500 block">{inv.email} • {inv.designation}</span>
-                        <span className="text-[10px] text-amber-700 font-mono block mt-1">
-                          Username: {inv.username || 'Pending'}
-                        </span>
                       </div>
-
-                      <button
-                        onClick={() =>
-                          handleCopyCredentials(
-                            `NSS College Ottapalam Portal Activation\nTeacher: ${inv.fullName}\nUsername: ${inv.username || inv.email.split('@')[0]}\nEmail: ${inv.email}\nPassword: Protected (set via first-login reset or Super Admin)\nLogin URL: ${window.location.origin}`,
-                            `invite-${inv.id}`
-                          )
-                        }
-                        className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold flex items-center gap-1 shrink-0"
-                      >
-                        {copiedId === `invite-${inv.id}` ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>Copy Invite</span>
-                      </button>
+                      <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold shrink-0">
+                        Pending Activation
+                      </span>
                     </div>
                   ))}
                 </div>

@@ -1,12 +1,34 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { can } from '../../config/permissions';
-import { ClassSession, AttendanceCorrectionRequest } from '../../types';
+import {
+  ClassSession,
+  AttendanceCorrectionRequest,
+  CourseOffering,
+  Course,
+  CourseCategory,
+  CourseGroup,
+  TimetablePeriod,
+  Faculty,
+  Student,
+  AttendanceRecord
+} from '../../types';
 import { TakeAttendanceModal } from '../attendance/TakeAttendanceModal';
 import { AttendanceCorrectionModal } from '../attendance/AttendanceCorrectionModal';
 import { SubstituteTeacherModal } from '../attendance/SubstituteTeacherModal';
+import {
+  AttendanceExportScopeMode,
+  AttendanceSheetExportModal
+} from '../attendance/AttendanceSheetExportModal';
+import { buildAggregatedAttendanceReport } from '../../utils/attendanceAggregation';
+import {
+  exportAttendanceToCsv,
+  exportAttendanceToExcelWorkbook,
+  exportSinglePeriodSheet
+} from '../../utils/attendanceReportExport';
 import { Badge, Modal } from '../common/UIComponents';
+import { PaginationBar } from '../common/PaginationBar';
 import {
   CalendarCheck,
   Calendar,
@@ -17,6 +39,7 @@ import {
   CheckCircle2,
   AlertTriangle,
   FileEdit,
+  FileSpreadsheet,
   UserCheck,
   Award,
   Download,
@@ -27,7 +50,9 @@ import {
   GraduationCap,
   ShieldCheck,
   CheckSquare,
-  Square
+  Square,
+  WifiOff,
+  CloudUpload
 } from 'lucide-react';
 
 export const AttendanceHubView: React.FC = () => {
@@ -40,12 +65,15 @@ export const AttendanceHubView: React.FC = () => {
     departments,
     programmes,
     timetablePeriods,
+    timetableEntries,
     faculty,
+    facultyAssignments,
     students,
     studentCourseRegistrations,
     attendanceRecords,
     getCourseGroupRegisteredStudents,
     specialAttendanceEvents,
+    specialAttendanceRecords,
     dailyScheduleOverrides,
     getDailyScheduledClasses,
     getOrCreateSessionForTimetableEntry,
@@ -55,8 +83,12 @@ export const AttendanceHubView: React.FC = () => {
     correctionRequests,
     reviewCorrectionBatch,
     getStudentAttendanceSummary,
-    exportAttendanceReportToCsv,
-    settings
+    settings,
+    isOnline,
+    pendingOfflineAttendanceCount,
+    pendingOfflineSessionIds,
+    isSyncingOfflineAttendance,
+    syncPendingOfflineAttendance
   } = useCollegeData();
 
   const { user, activeRole } = useAuth();
@@ -85,7 +117,10 @@ export const AttendanceHubView: React.FC = () => {
         d => d.hodFacultyId === user?.id || (currentFaculty && d.hodFacultyId === currentFaculty.id)
       )?.id
     : undefined;
-  const tutorCohort = getClassTutorCohort(user?.id);
+  const effectiveFacultyId = currentFaculty?.id || user?.id;
+  const tutorCohort =
+    getClassTutorCohort(user?.id) ||
+    (currentFaculty ? getClassTutorCohort(currentFaculty.id) : null);
   const isClassTutor = activeRole === 'CLASS_TUTOR' || !!tutorCohort;
 
   // View state & navigation tabs
@@ -100,7 +135,14 @@ export const AttendanceHubView: React.FC = () => {
   const [filterDepartment, setFilterDepartment] = useState<string>(hodDeptId || 'ALL');
   const [filterStatus, setFilterStatus] = useState<'ALL' | 'CONDUCTED' | 'PENDING'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [tutorShortageFilter, setTutorShortageFilter] = useState<'ALL' | 'SHORTAGE' | 'CRITICAL' | 'ELIGIBLE'>('ALL');
+  const [sessionPage, setSessionPage] = useState(1);
+  const [showAllSessions, setShowAllSessions] = useState(false);
+  const [correctionPage, setCorrectionPage] = useState(1);
+  const [showAllCorrections, setShowAllCorrections] = useState(false);
+  const [cohortPage, setCohortPage] = useState(1);
+  const [showAllCohort, setShowAllCohort] = useState(false);
 
   // Modal states
   const [activeSession, setActiveSession] = useState<ClassSession | null>(null);
@@ -122,6 +164,16 @@ export const AttendanceHubView: React.FC = () => {
   // Selected corrections for bulk review
   const [selectedCorrectionIds, setSelectedCorrectionIds] = useState<string[]>([]);
 
+  const [exportModalConfig, setExportModalConfig] = useState<{
+    open: boolean;
+    mode: AttendanceExportScopeMode;
+    periodId?: string;
+  }>({
+    open: false,
+    mode: activeRole === 'CLASS_TUTOR' ? 'TUTOR_COHORT' : activeRole === 'HOD' ? 'HOD' : activeRole === 'TEACHER' ? 'TEACHER' : 'ADMIN'
+  });
+  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+
   // Permissions
   const canAssignSubstitute = can(activeRole, 'attendance', 'assign_substitute');
   const canMarkAttendance = can(activeRole, 'attendance', 'mark_assigned') || can(activeRole, 'attendance', 'mark_all') || isHOD || isPrincipal;
@@ -131,24 +183,57 @@ export const AttendanceHubView: React.FC = () => {
   // Daily Scheduled Classes resolved dynamically from timetable with overrides
   const scheduledClassesForDate = useMemo(() => {
     const targetDept = hodDeptId || (filterDepartment !== 'ALL' ? filterDepartment : undefined);
-    const targetFac = activeRole === 'TEACHER' ? user?.id : undefined;
+    const targetFac = activeRole === 'TEACHER' ? effectiveFacultyId : undefined;
     return getDailyScheduledClasses(selectedDate, targetFac, targetDept);
-  }, [selectedDate, hodDeptId, filterDepartment, activeRole, user?.id, getDailyScheduledClasses]);
+  }, [selectedDate, hodDeptId, filterDepartment, activeRole, effectiveFacultyId, getDailyScheduledClasses]);
 
   const scheduledPendingCount = scheduledClassesForDate.filter(c => c.isPending).length;
   const scheduledConductedCount = scheduledClassesForDate.filter(c => c.isConducted).length;
   const scheduledSubstitutesCount = scheduledClassesForDate.filter(c => c.isSubstitute).length;
 
+  // O(1) lookup maps to prevent repeated .find()/.filter() inside renders
+  const offeringMap = useMemo(() => new Map<string, CourseOffering>(courseOfferings.map(o => [o.id, o])), [courseOfferings]);
+  const courseMap = useMemo(() => new Map<string, Course>(courses.map(c => [c.id, c])), [courses]);
+  const categoryMap = useMemo(() => new Map<string, CourseCategory>(courseCategories.map(c => [c.id, c])), [courseCategories]);
+  const groupMap = useMemo(() => new Map<string, CourseGroup>(courseGroups.map(g => [g.id, g])), [courseGroups]);
+  const periodMap = useMemo(() => new Map<string, TimetablePeriod>(timetablePeriods.map(p => [p.id, p])), [timetablePeriods]);
+  const facultyMap = useMemo(() => new Map<string, Faculty>(faculty.map(f => [f.id, f])), [faculty]);
+  const studentMap = useMemo(() => new Map<string, Student>(students.map(s => [s.id, s])), [students]);
+  const sessionMap = useMemo(() => new Map<string, ClassSession>(classSessions.map(s => [s.id, s])), [classSessions]);
+  const recordsBySessionMap = useMemo(() => {
+    const map = new Map<string, AttendanceRecord[]>();
+    attendanceRecords.forEach(r => {
+      const list = map.get(r.classSessionId) || [];
+      list.push(r);
+      map.set(r.classSessionId, list);
+    });
+    return map;
+  }, [attendanceRecords]);
+  const studentRegisteredGroupSet = useMemo(() => {
+    if (!isStudent || !currentStudent) return new Set<string>();
+    const set = new Set<string>();
+    studentCourseRegistrations.forEach(r => {
+      if (r.studentId === currentStudent.id) set.add(r.courseGroupId);
+    });
+    return set;
+  }, [isStudent, currentStudent, studentCourseRegistrations]);
+
   // Filter historical class sessions
   const filteredSessions = useMemo(() => {
+    const q = deferredSearchQuery.toLowerCase().trim();
     return classSessions.filter(session => {
-      const offering = courseOfferings.find(o => o.id === session.courseOfferingId);
-      const course = courses.find(c => c.id === offering?.courseId);
-      const assignedFac = faculty.find(f => f.id === session.facultyId);
+      const offering = offeringMap.get(session.courseOfferingId);
+      const course = offering ? courseMap.get(offering.courseId) : undefined;
+      const assignedFac = facultyMap.get(session.facultyId);
 
       // Teacher scoping
-      if (activeRole === 'TEACHER' && user?.id) {
-        if (session.facultyId !== user.id && session.substituteFacultyId !== user.id) {
+      if (activeRole === 'TEACHER' && effectiveFacultyId) {
+        if (
+          session.facultyId !== effectiveFacultyId &&
+          session.substituteFacultyId !== effectiveFacultyId &&
+          session.facultyId !== user?.id &&
+          session.substituteFacultyId !== user?.id
+        ) {
           return false;
         }
       }
@@ -162,11 +247,7 @@ export const AttendanceHubView: React.FC = () => {
 
       // Student scoping
       if (isStudent) {
-        if (!currentStudent) return false;
-        const isRegistered = studentCourseRegistrations.some(
-          r => r.studentId === currentStudent.id && r.courseGroupId === session.courseGroupId
-        );
-        if (!isRegistered) return false;
+        if (!currentStudent || !studentRegisteredGroupSet.has(session.courseGroupId)) return false;
       }
 
       const effectiveDeptFilter = hodDeptId || filterDepartment;
@@ -177,35 +258,47 @@ export const AttendanceHubView: React.FC = () => {
         (filterStatus === 'PENDING' && !session.attendanceSubmitted);
 
       const matchesSearch =
-        course?.courseTitle.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        course?.courseCode.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        assignedFac?.fullName.toLowerCase().includes(searchQuery.toLowerCase());
+        !q ||
+        course?.courseTitle.toLowerCase().includes(q) ||
+        course?.courseCode.toLowerCase().includes(q) ||
+        assignedFac?.fullName.toLowerCase().includes(q);
 
       return matchesDept && matchesStatus && matchesSearch;
     });
   }, [
     classSessions,
-    courseOfferings,
-    courses,
-    faculty,
+    offeringMap,
+    courseMap,
+    facultyMap,
     activeRole,
     user?.id,
     isHOD,
     hodDeptId,
     isStudent,
     currentStudent,
-    studentCourseRegistrations,
+    studentRegisteredGroupSet,
     filterDepartment,
     filterStatus,
-    searchQuery
+    deferredSearchQuery
   ]);
+
+  useEffect(() => {
+    setSessionPage(1);
+  }, [filterDepartment, filterStatus, deferredSearchQuery]);
+
+  const SESSION_PAGE_SIZE = 48;
+  const pagedSessions = useMemo(() => {
+    if (showAllSessions) return filteredSessions;
+    const start = (sessionPage - 1) * SESSION_PAGE_SIZE;
+    return filteredSessions.slice(start, start + SESSION_PAGE_SIZE);
+  }, [filteredSessions, sessionPage, showAllSessions]);
 
   // Filter pending corrections for HOD / scoped faculty review
   const departmentCorrectionRequests = useMemo(() => {
     const actorIds = new Set([user?.id, currentFaculty?.id].filter(Boolean) as string[]);
     return correctionRequests.filter(req => {
-      const sess = classSessions.find(s => s.id === req.classSessionId);
-      const offering = courseOfferings.find(o => o.id === sess?.courseOfferingId);
+      const sess = sessionMap.get(req.classSessionId);
+      const offering = sess ? offeringMap.get(sess.courseOfferingId) : undefined;
       if (isHOD) {
         return Boolean(hodDeptId && offering?.departmentId === hodDeptId);
       }
@@ -218,9 +311,23 @@ export const AttendanceHubView: React.FC = () => {
       }
       return true;
     });
-  }, [correctionRequests, classSessions, courseOfferings, isHOD, hodDeptId, activeRole, user?.id, currentFaculty?.id]);
+  }, [correctionRequests, sessionMap, offeringMap, isHOD, hodDeptId, activeRole, user?.id, currentFaculty?.id]);
 
-  const pendingCorrectionRequests = departmentCorrectionRequests.filter(r => r.status === 'PENDING');
+  const pendingCorrectionRequests = useMemo(
+    () => departmentCorrectionRequests.filter(r => r.status === 'PENDING'),
+    [departmentCorrectionRequests]
+  );
+
+  const CORRECTION_PAGE_SIZE = 50;
+  const pagedCorrections = useMemo(() => {
+    if (showAllCorrections) return departmentCorrectionRequests;
+    const start = (correctionPage - 1) * CORRECTION_PAGE_SIZE;
+    return departmentCorrectionRequests.slice(start, start + CORRECTION_PAGE_SIZE);
+  }, [departmentCorrectionRequests, correctionPage, showAllCorrections]);
+
+  useEffect(() => {
+    setCohortPage(1);
+  }, [tutorShortageFilter]);
 
   // Handle lazy loading session creation on-demand
   const handleOpenAttendanceForScheduledClass = async (item: any) => {
@@ -275,6 +382,171 @@ export const AttendanceHubView: React.FC = () => {
     }
     setIsProcessingReview(false);
     setSelectedCorrectionIds([]);
+  };
+
+  const showExportToast = (msg: string) => {
+    setExportFeedback(msg);
+    setTimeout(() => setExportFeedback(null), 4000);
+  };
+
+  const toShortMarkCode = (status?: string) => {
+    switch (status) {
+      case 'PRESENT':
+      case 'APPROVED_LEAVE':
+        return 'P';
+      case 'ABSENT':
+        return 'A';
+      case 'DUTY_LEAVE':
+        return 'DL';
+      case 'OD':
+        return 'OD';
+      case 'MEDICAL_LEAVE':
+        return 'ML';
+      case 'SPECIAL':
+        return 'SP';
+      case 'CANCELLED':
+        return 'CX';
+      default:
+        return '-';
+    }
+  };
+
+  const handleExportPeriodAndSessionSheet = async (
+    params: {
+      session?: ClassSession | null;
+      date: string;
+      period?: TimetablePeriod;
+      course?: Course;
+      courseGroup?: CourseGroup;
+      faculty?: Faculty;
+    },
+    format: 'xlsx' | 'csv' = 'xlsx'
+  ) => {
+    const { session, date, period, course, courseGroup, faculty: fac } = params;
+    const registered = courseGroup ? getCourseGroupRegisteredStudents(courseGroup.id) : [];
+    const sessionRecords = session ? recordsBySessionMap.get(session.id) || [] : [];
+    const recordMap = new Map<string, AttendanceRecord>(sessionRecords.map(r => [r.studentId, r]));
+
+    // Combine registered students + any extra students recorded directly on the session
+    const mergedStudentsMap = new Map<string, Student>();
+    registered.forEach(s => mergedStudentsMap.set(s.id, s));
+    sessionRecords.forEach(r => {
+      const stu = studentMap.get(r.studentId);
+      if (stu) mergedStudentsMap.set(stu.id, stu);
+    });
+
+    const sortedRows = Array.from(mergedStudentsMap.values()).sort((a, b) => {
+      const ra = Number(a.rollNumber);
+      const rb = Number(b.rollNumber);
+      if (!isNaN(ra) && !isNaN(rb) && ra !== rb) return ra - rb;
+      return (a.fullName || '').localeCompare(b.fullName || '');
+    });
+
+    const filename = await exportSinglePeriodSheet(
+      {
+        collegeName: settings.collegeName || 'NSS College Ottapalam',
+        date,
+        periodLabel: period?.label || `Period ${period?.periodNumber || ''}`.trim() || 'Period',
+        timing: period ? `${period.startTime} - ${period.endTime}` : session ? `${session.startTime} - ${session.endTime}` : '',
+        courseCode: course?.courseCode || 'COURSE',
+        courseTitle: course?.courseTitle || courseGroup?.groupName || 'Course',
+        groupName: courseGroup?.groupName || 'Main Batch',
+        facultyName: fac?.fullName || 'Assigned Faculty',
+        topicCovered: session?.topicCovered || (session ? 'Regular Lecture' : 'Pending Attendance Marking'),
+        rows: sortedRows.map(stu => {
+          const rec = recordMap.get(stu.id);
+          const deptCode = departments.find(d => d.id === stu.homeDepartmentId)?.code || 'DEPT';
+          return {
+            rollNumber: stu.rollNumber || stu.admissionNumber,
+            admissionNumber: stu.admissionNumber,
+            universityRegNo: stu.universityRegisterNumber || 'Pending',
+            studentName: stu.fullName,
+            departmentCode: deptCode,
+            shortCode: rec ? toShortMarkCode(rec.status) : '-',
+            status: rec ? rec.status : session?.attendanceSubmitted ? 'ABSENT' : 'NOT MARKED',
+            remarks: rec?.remarks || ''
+          };
+        })
+      },
+      format
+    );
+    showExportToast(`Exported ${period?.label || 'period'} sheet (${filename}).`);
+  };
+
+  const buildTutorCohortQuickReport = (rangeMode: 'DAILY' | 'SEMESTER') => {
+    const cohortStudents = tutorCohort?.cohortStudents || [];
+    return buildAggregatedAttendanceReport({
+      mode: rangeMode,
+      anchorDate: selectedDate,
+      monthStr: selectedDate.slice(0, 7),
+      customStart: selectedDate,
+      customEnd: selectedDate,
+      departmentId: 'ALL',
+      programmeId: 'ALL',
+      semesterNumber: 'ALL',
+      courseGroupId: 'ALL',
+      periodId: 'ALL',
+      searchQuery: '',
+      statusFilter: 'ALL',
+      cohortStudentIds: cohortStudents.map(s => s.id),
+      settings,
+      departments,
+      programmes,
+      courses,
+      courseCategories,
+      courseOfferings,
+      courseGroups,
+      faculty,
+      facultyAssignments,
+      students,
+      studentCourseRegistrations,
+      timetablePeriods,
+      timetableEntries,
+      classSessions,
+      attendanceRecords,
+      specialAttendanceEvents,
+      specialAttendanceRecords
+    });
+  };
+
+  const handleQuickTutorWorkbookExport = async (rangeMode: 'DAILY' | 'SEMESTER') => {
+    const report = buildTutorCohortQuickReport(rangeMode);
+    const progCode = tutorCohort?.programme?.code || 'Cohort';
+    const progName = tutorCohort?.programme?.name || 'FYUGP Cohort';
+    const filename = await exportAttendanceToExcelWorkbook(report, {
+      collegeName: settings.collegeName || 'NSS College Ottapalam',
+      scopeSummary: `Class Tutor Full Period-Wise Register (${progName} · ${tutorCohort?.batchName || 'Cohort'}) · All Periods`,
+      minPercentage: settings.minAttendancePercentage,
+      fileLabel: `ClassTutor_${progCode}_${rangeMode === 'DAILY' ? 'FullDayPeriods' : 'FullSemester'}`
+    });
+    showExportToast(`Downloaded ${rangeMode === 'DAILY' ? 'Full Day Period-Wise' : 'Full Semester'} Excel workbook (${filename}).`);
+  };
+
+  const handleQuickTutorCsvExport = (rangeMode: 'DAILY' | 'SEMESTER') => {
+    const report = buildTutorCohortQuickReport(rangeMode);
+    const progCode = tutorCohort?.programme?.code || 'Cohort';
+    const tab = report.matrixColumns.length > 0 ? 'DATE_MATRIX' : 'STUDENT_SUMMARY';
+    const filename = exportAttendanceToCsv(
+      report,
+      tab,
+      `ClassTutor_${progCode}_${rangeMode === 'DAILY' ? 'FullDayPeriods' : 'Summary'}`
+    );
+    showExportToast(`Downloaded Class Tutor CSV (${filename}).`);
+  };
+
+  const openExportSheetModal = (overrideMode?: AttendanceExportScopeMode) => {
+    const defaultMode: AttendanceExportScopeMode =
+      overrideMode ||
+      (activeTab === 'TUTOR_COHORT'
+        ? 'TUTOR_COHORT'
+        : activeRole === 'TEACHER'
+          ? 'TEACHER'
+          : isHOD
+            ? 'HOD'
+            : isClassTutor
+              ? 'TUTOR_COHORT'
+              : 'ADMIN');
+    setExportModalConfig({ open: true, mode: defaultMode });
   };
 
   return (
@@ -336,32 +608,12 @@ export const AttendanceHubView: React.FC = () => {
 
             {!isStudent && (
               <button
-                onClick={() => {
-                  const deptCode = departments.find(d => d.id === hodDeptId)?.code;
-                  const scopedTeacherStudents =
-                    activeRole === 'TEACHER'
-                      ? Array.from(
-                          new Set(
-                            filteredSessions.flatMap(s =>
-                              getCourseGroupRegisteredStudents(s.courseGroupId).map(st => st.id)
-                            )
-                          )
-                        )
-                      : undefined;
-                  exportAttendanceReportToCsv(
-                    hodDeptId
-                      ? `NSS_Attendance_${deptCode || 'Dept'}.csv`
-                      : 'NSS_College_Attendance_Report.csv',
-                    hodDeptId
-                      ? { departmentId: hodDeptId }
-                      : scopedTeacherStudents
-                        ? { studentIds: scopedTeacherStudents }
-                        : undefined
-                  );
-                }}
-                className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 border border-slate-200 shadow-2xs transition-all"
+                type="button"
+                onClick={() => openExportSheetModal()}
+                className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition-all cursor-pointer"
               >
-                <Download className="w-4 h-4" /> <span>Export CSV</span>
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>Export Sheets</span>
               </button>
             )}
           </div>
@@ -444,6 +696,65 @@ export const AttendanceHubView: React.FC = () => {
                   {tutorCohort.cohortStudents.length}
                 </span>
               )}
+            </button>
+          )}
+        </div>
+      )}
+
+      {exportFeedback && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center justify-between gap-2 shadow-2xs">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{exportFeedback}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportFeedback(null)}
+            className="text-xs font-bold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Offline Attendance Storage / Pending Upload Banner */}
+      {(!isOnline || pendingOfflineAttendanceCount > 0) && !isStudent && (
+        <div
+          className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs shadow-2xs ${
+            !isOnline
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : 'bg-blue-50 border-blue-200 text-blue-900'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {!isOnline ? (
+              <WifiOff className="w-4 h-4 text-amber-700 shrink-0" />
+            ) : (
+              <CloudUpload className="w-4 h-4 text-blue-700 shrink-0" />
+            )}
+            <span>
+              {!isOnline ? (
+                <>
+                  <strong>Offline Mode:</strong> Attendance you mark now is stored safely on this device and will upload automatically when internet returns.
+                  {pendingOfflineAttendanceCount > 0 && ` (${pendingOfflineAttendanceCount} session${pendingOfflineAttendanceCount > 1 ? 's' : ''} queued)`}
+                </>
+              ) : (
+                <>
+                  <strong>{pendingOfflineAttendanceCount} offline attendance session{pendingOfflineAttendanceCount > 1 ? 's' : ''}</strong> queued for upload.
+                </>
+              )}
+            </span>
+          </div>
+
+          {isOnline && pendingOfflineAttendanceCount > 0 && (
+            <button
+              type="button"
+              disabled={isSyncingOfflineAttendance}
+              onClick={() => syncPendingOfflineAttendance()}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingOfflineAttendance ? 'animate-spin' : ''}`} />
+              <span>{isSyncingOfflineAttendance ? 'Uploading...' : 'Upload Now'}</span>
             </button>
           )}
         </div>
@@ -603,10 +914,23 @@ export const AttendanceHubView: React.FC = () => {
                           </Badge>
                         ) : item.isConducted ? (
                           <div className="text-left sm:text-right">
-                            <Badge variant="success" size="md">
-                              ✓ Attendance Submitted
+                            <Badge
+                              variant={
+                                item.session?.id && pendingOfflineSessionIds.includes(item.session.id)
+                                  ? 'warning'
+                                  : 'success'
+                              }
+                              size="md"
+                            >
+                              {item.session?.id && pendingOfflineSessionIds.includes(item.session.id)
+                                ? 'Saved Offline · Pending Upload'
+                                : '✓ Attendance Submitted'}
                             </Badge>
-                            <p className="text-[10px] text-slate-400 mt-0.5 hidden sm:block">Conducted & Recorded</p>
+                            <p className="text-[10px] text-slate-400 mt-0.5 hidden sm:block">
+                              {item.session?.id && pendingOfflineSessionIds.includes(item.session.id)
+                                ? 'Will upload when online'
+                                : 'Conducted & Recorded'}
+                            </p>
                           </div>
                         ) : (
                           <Badge variant="danger" size="md">
@@ -624,6 +948,28 @@ export const AttendanceHubView: React.FC = () => {
                             </button>
                           ) : (
                             <>
+                              <button
+                                type="button"
+                                title={`Download ${item.period?.label || 'Period'} attendance sheet (.xlsx)`}
+                                onClick={() =>
+                                  handleExportPeriodAndSessionSheet(
+                                    {
+                                      session: item.session,
+                                      date: selectedDate,
+                                      period: item.period,
+                                      course: item.course,
+                                      courseGroup: item.courseGroup,
+                                      faculty: item.faculty
+                                    },
+                                    'xlsx'
+                                  )
+                                }
+                                className="px-3 py-2 rounded-xl text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer"
+                              >
+                                <FileSpreadsheet className="w-3.5 h-3.5" />
+                                <span>P{item.period?.periodNumber || idx + 1} Sheet</span>
+                              </button>
+
                               <button
                                 disabled={isLoadingThis}
                                 onClick={() => handleOpenAttendanceForScheduledClass(item)}
@@ -743,17 +1089,17 @@ export const AttendanceHubView: React.FC = () => {
                 <p className="text-xs text-slate-500 mt-1">Try adjusting your filters or date selection.</p>
               </div>
             ) : (
-              filteredSessions.map(session => {
-                const offering = courseOfferings.find(o => o.id === session.courseOfferingId);
-                const course = courses.find(c => c.id === offering?.courseId);
-                const category = courseCategories.find(cat => cat.id === course?.categoryId);
-                const group = courseGroups.find(g => g.id === session.courseGroupId);
-                const period = timetablePeriods.find(p => p.id === session.periodId);
-                const assignedFac = faculty.find(f => f.id === session.facultyId);
-                const substituteFac = faculty.find(f => f.id === session.substituteFacultyId);
+              pagedSessions.map(session => {
+                const offering = offeringMap.get(session.courseOfferingId);
+                const course = offering ? courseMap.get(offering.courseId) : undefined;
+                const category = course ? categoryMap.get(course.categoryId) : undefined;
+                const group = groupMap.get(session.courseGroupId);
+                const period = periodMap.get(session.periodId);
+                const assignedFac = facultyMap.get(session.facultyId);
+                const substituteFac = session.substituteFacultyId ? facultyMap.get(session.substituteFacultyId) : undefined;
 
                 const registeredStudents = getCourseGroupRegisteredStudents(session.courseGroupId);
-                const sessionRecords = attendanceRecords.filter(r => r.classSessionId === session.id);
+                const sessionRecords = recordsBySessionMap.get(session.id) || [];
                 const activeRecords = sessionRecords.filter(r => r.status !== 'CANCELLED');
                 const presentRecords = activeRecords.filter(
                   r =>
@@ -876,19 +1222,41 @@ export const AttendanceHubView: React.FC = () => {
                       )}
                     </div>
 
-                    {!isStudent && (canRequestCorrection || canMarkAttendance) && (
-                      <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                        {canRequestCorrection ? (
+                    {!isStudent && (
+                      <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
                           <button
-                            onClick={() => setCorrectionSession(session)}
-                            className="text-xs text-slate-600 hover:text-blue-600 font-semibold flex items-center gap-1 py-1"
-                            title="Request attendance correction or submit batch OD concession"
+                            type="button"
+                            onClick={() =>
+                              handleExportPeriodAndSessionSheet(
+                                {
+                                  session,
+                                  date: session.date,
+                                  period,
+                                  course,
+                                  courseGroup: group,
+                                  faculty: substituteFac || assignedFac
+                                },
+                                'xlsx'
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Export this period session sheet (.xlsx)"
                           >
-                            <FileEdit className="w-3.5 h-3.5" /> Correction / Batch OD
+                            <FileSpreadsheet className="w-3.5 h-3.5" />
+                            <span>{period ? `P${period.periodNumber}` : 'Period'} Sheet</span>
                           </button>
-                        ) : (
-                          <div />
-                        )}
+
+                          {canRequestCorrection && (
+                            <button
+                              onClick={() => setCorrectionSession(session)}
+                              className="text-xs text-slate-600 hover:text-blue-600 font-semibold flex items-center gap-1 py-1"
+                              title="Request attendance correction or submit batch OD concession"
+                            >
+                              <FileEdit className="w-3.5 h-3.5" /> Correction
+                            </button>
+                          )}
+                        </div>
 
                         {canMarkAttendance && (
                           <button
@@ -909,6 +1277,17 @@ export const AttendanceHubView: React.FC = () => {
                 );
               })
             )}
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+            <PaginationBar
+              totalItems={filteredSessions.length}
+              page={sessionPage}
+              pageSize={SESSION_PAGE_SIZE}
+              showAll={showAllSessions}
+              onPageChange={setSessionPage}
+              onToggleShowAll={() => setShowAllSessions(prev => !prev)}
+              itemLabel="sessions"
+            />
           </div>
         </div>
       )}
@@ -964,12 +1343,12 @@ export const AttendanceHubView: React.FC = () => {
                   <p className="text-xs text-slate-400 mt-1">All attendance changes are up to date and verified.</p>
                 </div>
               ) : (
-                departmentCorrectionRequests.map(req => {
-                  const sess = classSessions.find(s => s.id === req.classSessionId);
-                  const off = courseOfferings.find(o => o.id === sess?.courseOfferingId);
-                  const crs = courses.find(c => c.id === off?.courseId);
-                  const stu = students.find(s => s.id === req.studentId);
-                  const fac = faculty.find(f => f.id === req.requestedByFacultyId);
+                pagedCorrections.map(req => {
+                  const sess = sessionMap.get(req.classSessionId);
+                  const off = sess ? offeringMap.get(sess.courseOfferingId) : undefined;
+                  const crs = off ? courseMap.get(off.courseId) : undefined;
+                  const stu = studentMap.get(req.studentId);
+                  const fac = req.requestedByFacultyId ? facultyMap.get(req.requestedByFacultyId) : undefined;
                   const isPending = req.status === 'PENDING';
                   const isSelected = selectedCorrectionIds.includes(req.id);
 
@@ -1057,6 +1436,15 @@ export const AttendanceHubView: React.FC = () => {
                 })
               )}
             </div>
+            <PaginationBar
+              totalItems={departmentCorrectionRequests.length}
+              page={correctionPage}
+              pageSize={CORRECTION_PAGE_SIZE}
+              showAll={showAllCorrections}
+              onPageChange={setCorrectionPage}
+              onToggleShowAll={() => setShowAllCorrections(prev => !prev)}
+              itemLabel="requests"
+            />
           </div>
         </div>
       )}
@@ -1073,31 +1461,55 @@ export const AttendanceHubView: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <GraduationCap className="w-5 h-5 text-blue-600" />
                   <h3 className="text-base font-bold text-slate-900">
-                    {tutorCohort?.programme?.title || 'FYUGP Programme Cohort'} ({tutorCohort?.batchName || '2026-2030'})
+                    {tutorCohort?.programme?.name || 'FYUGP Programme Cohort'} ({tutorCohort?.batchName || '2026-2030'})
                   </h3>
                   <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800">
                     Class Tutor Official Register
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-1">
-                  Department of {tutorCohort?.department?.name || 'Science'} • Tracking cumulative attendance across all FYUGP Major, Minor, MDC, AEC & SEC course registrations.
+                  Department of {tutorCohort?.department?.name || 'Science'} • Full-day period-wise &amp; cumulative attendance across all FYUGP Major, Minor, MDC, AEC &amp; SEC courses.
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
-                  onClick={() =>
-                    exportAttendanceReportToCsv(
-                      `NSS_Cohort_Attendance_${tutorCohort?.programme?.code || 'Register'}.csv`,
-                      {
-                        departmentId: tutorCohort?.department?.id,
-                        studentIds: tutorCohort?.cohortStudents?.map(s => s.id)
-                      }
-                    )
-                  }
-                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-all"
+                  type="button"
+                  onClick={() => handleQuickTutorWorkbookExport('DAILY')}
+                  className="px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
+                  title="Download today's full period-wise attendance Excel workbook for your cohort"
                 >
-                  <Download className="w-4 h-4" /> Export Cohort Roster (CSV)
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Today All Periods (.xlsx)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleQuickTutorCsvExport('DAILY')}
+                  className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
+                  title="Download today's period-wise CSV matrix"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Period Matrix (.csv)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleQuickTutorWorkbookExport('SEMESTER')}
+                  className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
+                  title="Download full semester period-wise Excel workbook"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Full Semester (.xlsx)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openExportSheetModal('TUTOR_COHORT')}
+                  className="px-3 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Week / Month / Custom Options</span>
                 </button>
               </div>
             </div>
@@ -1222,7 +1634,7 @@ export const AttendanceHubView: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {filteredList.map(({ student, summary }) => {
+                        {(showAllCohort ? filteredList : filteredList.slice((cohortPage - 1) * 50, cohortPage * 50)).map(({ student, summary }) => {
                           const pct = summary.overallPercentage;
                           const isEligible = pct >= 75;
                           const isCritical = pct < 65;
@@ -1279,6 +1691,15 @@ export const AttendanceHubView: React.FC = () => {
                         })}
                       </tbody>
                     </table>
+                    <PaginationBar
+                      totalItems={filteredList.length}
+                      page={cohortPage}
+                      pageSize={50}
+                      showAll={showAllCohort}
+                      onPageChange={setCohortPage}
+                      onToggleShowAll={() => setShowAllCohort(prev => !prev)}
+                      itemLabel="students"
+                    />
                   </div>
                 </div>
               );
@@ -1310,6 +1731,19 @@ export const AttendanceHubView: React.FC = () => {
         <SubstituteTeacherModal
           isOpen={isSubstituteOpen}
           onClose={() => setIsSubstituteOpen(false)}
+        />
+      )}
+
+      {!isStudent && (
+        <AttendanceSheetExportModal
+          isOpen={exportModalConfig.open}
+          onClose={() => setExportModalConfig(prev => ({ ...prev, open: false }))}
+          initialDate={selectedDate}
+          mode={exportModalConfig.mode}
+          initialPeriodId={exportModalConfig.periodId}
+          facultyId={effectiveFacultyId}
+          hodDepartmentId={hodDeptId}
+          tutorCohort={tutorCohort}
         />
       )}
 

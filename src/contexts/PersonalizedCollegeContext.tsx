@@ -1,6 +1,7 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useDeferredValue } from 'react';
 import { useAuth } from './AuthContext';
 import { useCollegeData } from './CollegeDataContext';
+import { scheduleStorageWrite, cancelAllPendingStorageWrites } from '../lib/idleStorageQueue';
 import {
   Circular,
   StudentLeaveRequest,
@@ -287,6 +288,7 @@ export const PersonalizedCollegeProvider: React.FC<{ children: React.ReactNode }
   useEffect(() => {
     const handleLogoutPurge = () => {
       try {
+        cancelAllPendingStorageWrites(STORAGE_PREFIX);
         localStorage.removeItem('nss_active_student_id');
         for (let i = localStorage.length - 1; i >= 0; i--) {
           const k = localStorage.key(i);
@@ -330,27 +332,27 @@ export const PersonalizedCollegeProvider: React.FC<{ children: React.ReactNode }
         if (isMounted) {
           if (circRes.data && circRes.data.length > 0) {
             setCirculars(circRes.data);
-            localStorage.setItem(`${STORAGE_PREFIX}circulars`, JSON.stringify(circRes.data));
+            scheduleStorageWrite(`${STORAGE_PREFIX}circulars`, circRes.data);
           }
           if (leaveRes.data && leaveRes.data.length > 0) {
             setLeaveRequests(leaveRes.data);
-            localStorage.setItem(`${STORAGE_PREFIX}leave_requests`, JSON.stringify(leaveRes.data));
+            scheduleStorageWrite(`${STORAGE_PREFIX}leave_requests`, leaveRes.data);
           }
           if (certRes.data && certRes.data.length > 0) {
             setCertificateRequests(certRes.data);
-            localStorage.setItem(`${STORAGE_PREFIX}certificate_requests`, JSON.stringify(certRes.data));
+            scheduleStorageWrite(`${STORAGE_PREFIX}certificate_requests`, certRes.data);
           }
           if (eventRes.data && eventRes.data.length > 0) {
             setAcademicEvents(eventRes.data);
-            localStorage.setItem(`${STORAGE_PREFIX}academic_events`, JSON.stringify(eventRes.data));
+            scheduleStorageWrite(`${STORAGE_PREFIX}academic_events`, eventRes.data);
           }
           if (resRes.data && resRes.data.length > 0) {
             setAcademicResources(resRes.data);
-            localStorage.setItem(`${STORAGE_PREFIX}academic_resources`, JSON.stringify(resRes.data));
+            scheduleStorageWrite(`${STORAGE_PREFIX}academic_resources`, resRes.data);
           }
           if (alertRes.data && alertRes.data.length > 0) {
             setEmergencyAlerts(alertRes.data);
-            localStorage.setItem(`${STORAGE_PREFIX}emergency_alerts`, JSON.stringify(alertRes.data));
+            scheduleStorageWrite(`${STORAGE_PREFIX}emergency_alerts`, alertRes.data);
           }
         }
       } catch {
@@ -822,9 +824,10 @@ export const PersonalizedCollegeProvider: React.FC<{ children: React.ReactNode }
 
   // 7. Universal College-Wide Search
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   const searchResults = useMemo<SearchResultItem[]>(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     if (!q || q.length < 2) return [];
 
     const results: SearchResultItem[] = [];
@@ -968,51 +971,74 @@ export const PersonalizedCollegeProvider: React.FC<{ children: React.ReactNode }
     }
 
     return results.slice(0, 15);
-  }, [searchQuery, announcements, circulars, academicEvents, academicResources, courses, departments, faculty, activeRole]);
+  }, [deferredSearchQuery, announcements, circulars, academicEvents, academicResources, courses, departments, faculty, activeRole]);
+
+  const contextValue = useMemo<PersonalizedCollegeContextType>(
+    () => ({
+      userContext,
+      currentStudent,
+      currentFaculty,
+      switchActiveStudent,
+
+      circulars,
+      leaveRequests,
+      certificateRequests,
+      academicEvents,
+      academicResources,
+      emergencyAlerts,
+      timetableChangeAlerts,
+
+      acknowledgeCircular,
+      issueCircular,
+      deleteCircular,
+      submitLeaveRequest,
+      reviewLeaveRequest,
+      submitCertificateRequest,
+      updateCertificateRequestStatus,
+      addAcademicEvent,
+      addAcademicResource,
+      addEmergencyAlert,
+      dismissEmergencyAlert,
+
+      activeEmergencyAlert,
+      relevantCirculars,
+      relevantEvents,
+      relevantResources,
+      studentLeaveRequests,
+      studentCertificateRequests,
+
+      getTodayResolvedTimetable,
+      attendanceIntelligence,
+
+      searchQuery,
+      setSearchQuery,
+      searchResults
+    }),
+    [
+      userContext,
+      currentStudent,
+      currentFaculty,
+      circulars,
+      leaveRequests,
+      certificateRequests,
+      academicEvents,
+      academicResources,
+      emergencyAlerts,
+      timetableChangeAlerts,
+      activeEmergencyAlert,
+      relevantCirculars,
+      relevantEvents,
+      relevantResources,
+      studentLeaveRequests,
+      studentCertificateRequests,
+      attendanceIntelligence,
+      searchQuery,
+      searchResults
+    ]
+  );
 
   return (
-    <PersonalizedCollegeContext.Provider
-      value={{
-        userContext,
-        currentStudent,
-        currentFaculty,
-        switchActiveStudent,
-
-        circulars,
-        leaveRequests,
-        certificateRequests,
-        academicEvents,
-        academicResources,
-        emergencyAlerts,
-        timetableChangeAlerts,
-
-        acknowledgeCircular,
-        issueCircular,
-        deleteCircular,
-        submitLeaveRequest,
-        reviewLeaveRequest,
-        submitCertificateRequest,
-        updateCertificateRequestStatus,
-        addAcademicEvent,
-        addAcademicResource,
-        addEmergencyAlert,
-        dismissEmergencyAlert,
-
-        activeEmergencyAlert,
-        relevantCirculars,
-        relevantEvents,
-        relevantResources,
-        studentLeaveRequests,
-        studentCertificateRequests,
-
-        getTodayResolvedTimetable,
-        attendanceIntelligence,
-
-        searchQuery,
-        setSearchQuery,
-        searchResults
-      }}
-    >
+    <PersonalizedCollegeContext.Provider value={contextValue}>
       {children}
     </PersonalizedCollegeContext.Provider>
   );

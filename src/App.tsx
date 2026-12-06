@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { CollegeDataProvider, useCollegeData } from './contexts/CollegeDataContext';
@@ -7,14 +7,8 @@ import { can } from './config/permissions';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
-import { NotificationDrawer } from './components/layout/NotificationDrawer';
-import { RoleSwitcherModal } from './components/layout/RoleSwitcherModal';
-import { RoleLoginModal } from './components/auth/RoleLoginModal';
-import { PublicHomePage } from './components/home/PublicHomePage';
 import { EmergencyAlertBanner } from './components/common/EmergencyAlertBanner';
-import { UniversalSearchModal } from './components/common/UniversalSearchModal';
 import { SecurityQuarantineOverlay } from './components/security/SecurityQuarantineOverlay';
-import { MaintenancePageView } from './components/maintenance/MaintenancePageView';
 import { PushNotificationBanner } from './components/common/PushNotificationBanner';
 import { FloatingThemeToggle } from './components/common/ThemeToggle';
 import { isRoleUnderMaintenance, isAttendanceOnlyLockout, getAffectedRolesSummary } from './lib/maintenanceGuard';
@@ -22,32 +16,166 @@ import { initNativeAppBridge, registerBackHandler, updateNativeStatusBar } from 
 import { supabaseHeartbeatService } from './services/supabaseHeartbeatService';
 import { Wrench } from 'lucide-react';
 
-// Views
-import { DashboardView } from './components/views/DashboardView';
-import { AttendanceHubView } from './components/views/AttendanceHubView';
-import { AttendanceCorrectionsView } from './components/views/AttendanceCorrectionsView';
-import { TimetableView } from './components/views/TimetableView';
-import { DepartmentsView } from './components/views/DepartmentsView';
-import { ProgrammesView } from './components/views/ProgrammesView';
-import { CourseCategoriesView } from './components/views/CourseCategoriesView';
-import { CoursesMasterView } from './components/views/CoursesMasterView';
-import { StudentsManagerView } from './components/views/StudentsManagerView';
-import { OnboardedStudentsDirectoryView } from './components/views/OnboardedStudentsDirectoryView';
-import { CourseRegistrationsView } from './components/views/CourseRegistrationsView';
-import { FacultyManagerView } from './components/views/FacultyManagerView';
-import { StaffEnrollmentView } from './components/views/StaffEnrollmentView';
-import { ReportsCenterView } from './components/views/ReportsCenterView';
-import { AnnouncementsView } from './components/views/AnnouncementsView';
-import { SystemSettingsView } from './components/views/SystemSettingsView';
-import { UserCredentialsView } from './components/views/UserCredentialsView';
-import { SpecialAttendanceView } from './components/views/SpecialAttendanceView';
-import { NoticesAndCircularsView } from './components/views/NoticesAndCircularsView';
-import { AcademicCalendarView } from './components/views/AcademicCalendarView';
-import { LeaveRequestsView } from './components/views/LeaveRequestsView';
-import { CertificateRequestsView } from './components/views/CertificateRequestsView';
-import { AcademicResourcesView } from './components/views/AcademicResourcesView';
-import { DepartmentHubView } from './components/views/DepartmentHubView';
-import { BusConcessionView } from './components/views/BusConcessionView';
+function lazyNamed<P extends object>(
+  loader: () => Promise<Record<string, React.ComponentType<any>>>,
+  exportName: string
+): React.LazyExoticComponent<React.ComponentType<P>> {
+  return lazy(() => loader().then(mod => ({ default: mod[exportName] as React.ComponentType<P> })));
+}
+
+// Heavy Home / Auth / Modal Chunks (loaded strictly on demand)
+const PublicHomePage = lazyNamed<{ onLoginClick?: () => void }>(
+  () => import('./components/home/PublicHomePage'),
+  'PublicHomePage'
+);
+const RoleLoginModal = lazyNamed<{ isOpen: boolean; onClose: () => void }>(
+  () => import('./components/auth/RoleLoginModal'),
+  'RoleLoginModal'
+);
+const NotificationDrawer = lazyNamed<{ isOpen: boolean; onClose: () => void; onNavigate: (tab: string) => void }>(
+  () => import('./components/layout/NotificationDrawer'),
+  'NotificationDrawer'
+);
+const RoleSwitcherModal = lazyNamed<{ isOpen: boolean; onClose: () => void }>(
+  () => import('./components/layout/RoleSwitcherModal'),
+  'RoleSwitcherModal'
+);
+const UniversalSearchModal = lazyNamed<{ isOpen: boolean; onClose: () => void; onNavigate: (tab: string) => void }>(
+  () => import('./components/common/UniversalSearchModal'),
+  'UniversalSearchModal'
+);
+const MaintenancePageView = lazyNamed<{ isInlineBlock?: boolean; onAdminLoginClick?: () => void }>(
+  () => import('./components/maintenance/MaintenancePageView'),
+  'MaintenancePageView'
+);
+
+// Route-Level Lazy Views
+const DashboardView = lazyNamed<{ onNavigate: (tab: string) => void }>(
+  () => import('./components/views/DashboardView'),
+  'DashboardView'
+);
+const AttendanceHubView = lazyNamed(
+  () => import('./components/views/AttendanceHubView'),
+  'AttendanceHubView'
+);
+const AttendanceCorrectionsView = lazyNamed(
+  () => import('./components/views/AttendanceCorrectionsView'),
+  'AttendanceCorrectionsView'
+);
+const TimetableView = lazyNamed(
+  () => import('./components/views/TimetableView'),
+  'TimetableView'
+);
+const DepartmentsView = lazyNamed(
+  () => import('./components/views/DepartmentsView'),
+  'DepartmentsView'
+);
+const ProgrammesView = lazyNamed(
+  () => import('./components/views/ProgrammesView'),
+  'ProgrammesView'
+);
+const CourseCategoriesView = lazyNamed(
+  () => import('./components/views/CourseCategoriesView'),
+  'CourseCategoriesView'
+);
+const CoursesMasterView = lazyNamed(
+  () => import('./components/views/CoursesMasterView'),
+  'CoursesMasterView'
+);
+const StudentsManagerView = lazyNamed<{
+  onNavigateToCourseAllocation?: (studentId: string) => void;
+  onNavigateToStaffEnrollment?: () => void;
+}>(
+  () => import('./components/views/StudentsManagerView'),
+  'StudentsManagerView'
+);
+const OnboardedStudentsDirectoryView = lazyNamed(
+  () => import('./components/views/OnboardedStudentsDirectoryView'),
+  'OnboardedStudentsDirectoryView'
+);
+const CourseRegistrationsView = lazyNamed(
+  () => import('./components/views/CourseRegistrationsView'),
+  'CourseRegistrationsView'
+);
+const StaffEnrollmentView = lazyNamed<{
+  onNavigateToStudents?: () => void;
+  onNavigateToCourseAllocation?: () => void;
+}>(
+  () => import('./components/views/StaffEnrollmentView'),
+  'StaffEnrollmentView'
+);
+const ReportsCenterView = lazyNamed(
+  () => import('./components/views/ReportsCenterView'),
+  'ReportsCenterView'
+);
+const AnnouncementsView = lazyNamed(
+  () => import('./components/views/AnnouncementsView'),
+  'AnnouncementsView'
+);
+const SystemSettingsView = lazyNamed(
+  () => import('./components/views/SystemSettingsView'),
+  'SystemSettingsView'
+);
+const UserCredentialsView = lazyNamed(
+  () => import('./components/views/UserCredentialsView'),
+  'UserCredentialsView'
+);
+const SpecialAttendanceView = lazyNamed(
+  () => import('./components/views/SpecialAttendanceView'),
+  'SpecialAttendanceView'
+);
+const NoticesAndCircularsView = lazyNamed(
+  () => import('./components/views/NoticesAndCircularsView'),
+  'NoticesAndCircularsView'
+);
+const AcademicCalendarView = lazyNamed(
+  () => import('./components/views/AcademicCalendarView'),
+  'AcademicCalendarView'
+);
+const LeaveRequestsView = lazyNamed(
+  () => import('./components/views/LeaveRequestsView'),
+  'LeaveRequestsView'
+);
+const CertificateRequestsView = lazyNamed(
+  () => import('./components/views/CertificateRequestsView'),
+  'CertificateRequestsView'
+);
+const AcademicResourcesView = lazyNamed(
+  () => import('./components/views/AcademicResourcesView'),
+  'AcademicResourcesView'
+);
+const DepartmentHubView = lazyNamed(
+  () => import('./components/views/DepartmentHubView'),
+  'DepartmentHubView'
+);
+const BusConcessionView = lazyNamed(
+  () => import('./components/views/BusConcessionView'),
+  'BusConcessionView'
+);
+
+const ViewLoadingSkeleton: React.FC = () => (
+  <div className="space-y-4 animate-pulse py-2" aria-busy="true" aria-label="Loading module">
+    <div className="h-24 rounded-2xl bg-slate-200/70 dark:bg-slate-800/70" />
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="h-24 rounded-2xl bg-slate-200/60 dark:bg-slate-800/60" />
+      <div className="h-24 rounded-2xl bg-slate-200/60 dark:bg-slate-800/60" />
+      <div className="h-24 rounded-2xl bg-slate-200/60 dark:bg-slate-800/60" />
+      <div className="h-24 rounded-2xl bg-slate-200/60 dark:bg-slate-800/60" />
+    </div>
+    <div className="h-72 rounded-2xl bg-slate-200/50 dark:bg-slate-800/50" />
+  </div>
+);
+
+const PublicShellSkeleton: React.FC = () => (
+  <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
+    <div className="flex flex-col items-center gap-3 text-center">
+      <div className="w-10 h-10 rounded-full border-3 border-rose-900 border-t-amber-400 animate-spin" />
+      <p className="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
+        NSS College Ottapalam
+      </p>
+    </div>
+  </div>
+);
 
 const tabTitles: Record<string, string> = {
   dashboard: 'Dashboard',
@@ -66,7 +194,7 @@ const tabTitles: Record<string, string> = {
   faculty: 'Staff & Faculty Directory',
   reports: 'Attendance Reports & Sheets',
   announcements: 'Announcements',
-  credentials: 'User Credentials Directory',
+  credentials: 'Student Credentials Directory',
   settings: 'Configuration & SQL DB',
   notices: 'Notices & Circulars',
   events: 'Academic Calendar & Events',
@@ -122,15 +250,41 @@ const MainLayout: React.FC = () => {
     });
   }, [isSearchOpen, isNotificationOpen, isLoginModalOpen, isRoleSwitcherOpen, isSidebarOpen, activeTab]);
 
+  // Silently warm up most frequently used workspace views during idle time after sign-in
+  useEffect(() => {
+    if (!isAuthenticated || !user) return;
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const preload = () => {
+      void import('./components/views/DashboardView');
+      void import('./components/views/AttendanceHubView');
+      void import('./components/views/StudentsManagerView');
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(preload, { timeout: 2500 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = setTimeout(preload, 800);
+    return () => clearTimeout(timer);
+  }, [isAuthenticated, user?.id]);
+
   // If user is not authenticated, show Public Homepage
   if (!isAuthenticated || !user) {
     return (
       <>
-        <PublicHomePage onLoginClick={() => setIsLoginModalOpen(true)} />
-        <RoleLoginModal
-          isOpen={isLoginModalOpen}
-          onClose={() => setIsLoginModalOpen(false)}
-        />
+        <Suspense fallback={<PublicShellSkeleton />}>
+          <PublicHomePage onLoginClick={() => setIsLoginModalOpen(true)} />
+        </Suspense>
+        {isLoginModalOpen && (
+          <Suspense fallback={null}>
+            <RoleLoginModal
+              isOpen={isLoginModalOpen}
+              onClose={() => setIsLoginModalOpen(false)}
+            />
+          </Suspense>
+        )}
         <div className="hidden md:block">
           <FloatingThemeToggle />
         </div>
@@ -142,11 +296,17 @@ const MainLayout: React.FC = () => {
   if (isUnderMaintenance && !isAttendanceOnly) {
     return (
       <>
-        <MaintenancePageView onAdminLoginClick={() => setIsLoginModalOpen(true)} />
-        <RoleLoginModal
-          isOpen={isLoginModalOpen}
-          onClose={() => setIsLoginModalOpen(false)}
-        />
+        <Suspense fallback={<PublicShellSkeleton />}>
+          <MaintenancePageView onAdminLoginClick={() => setIsLoginModalOpen(true)} />
+        </Suspense>
+        {isLoginModalOpen && (
+          <Suspense fallback={null}>
+            <RoleLoginModal
+              isOpen={isLoginModalOpen}
+              onClose={() => setIsLoginModalOpen(false)}
+            />
+          </Suspense>
+        )}
         <div className="hidden md:block">
           <FloatingThemeToggle />
         </div>
@@ -355,7 +515,9 @@ const MainLayout: React.FC = () => {
             )}
 
           <div className="max-w-7xl mx-auto w-full min-w-0">
-            {renderActiveView()}
+            <Suspense fallback={<ViewLoadingSkeleton />}>
+              {renderActiveView()}
+            </Suspense>
           </div>
         </main>
 
@@ -382,26 +544,36 @@ const MainLayout: React.FC = () => {
       </div>
 
       {/* Modals & Drawers */}
-      <NotificationDrawer
-        isOpen={isNotificationOpen}
-        onClose={() => setIsNotificationOpen(false)}
-        onNavigate={setActiveTab}
-      />
+      {isNotificationOpen && (
+        <Suspense fallback={null}>
+          <NotificationDrawer
+            isOpen={isNotificationOpen}
+            onClose={() => setIsNotificationOpen(false)}
+            onNavigate={setActiveTab}
+          />
+        </Suspense>
+      )}
 
       {/* Role Switcher Modal - Strictly mounted only for Super Administrators */}
-      {(user.roles.includes('SUPER_ADMIN') || activeRole === 'SUPER_ADMIN') && (
-        <RoleSwitcherModal
-          isOpen={isRoleSwitcherOpen}
-          onClose={() => setIsRoleSwitcherOpen(false)}
-        />
+      {isRoleSwitcherOpen && (user.roles.includes('SUPER_ADMIN') || activeRole === 'SUPER_ADMIN') && (
+        <Suspense fallback={null}>
+          <RoleSwitcherModal
+            isOpen={isRoleSwitcherOpen}
+            onClose={() => setIsRoleSwitcherOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* Universal Institutional Search Modal */}
-      <UniversalSearchModal
-        isOpen={isSearchOpen}
-        onClose={() => setIsSearchOpen(false)}
-        onNavigate={setActiveTab}
-      />
+      {isSearchOpen && (
+        <Suspense fallback={null}>
+          <UniversalSearchModal
+            isOpen={isSearchOpen}
+            onClose={() => setIsSearchOpen(false)}
+            onNavigate={setActiveTab}
+          />
+        </Suspense>
+      )}
 
       {/* Floating Theme Quick Switcher (Always accessible on desktop/tablet) */}
       <div className="hidden md:block">

@@ -11,6 +11,7 @@ export interface ConfirmDialogProps {
   cancelLabel?: string;
   variant?: 'danger' | 'warning' | 'primary';
   isLoading?: boolean;
+  confirmDisabled?: boolean;
   detailText?: string;
 }
 
@@ -24,6 +25,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   cancelLabel = 'Cancel',
   variant = 'danger',
   isLoading = false,
+  confirmDisabled = false,
   detailText
 }) => {
   if (!isOpen) return null;
@@ -111,7 +113,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             </button>
             <button
               type="button"
-              disabled={isLoading}
+              disabled={isLoading || confirmDisabled}
               onClick={onConfirm}
               className={`px-4 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 disabled:opacity-50 ${colorStyles.btn}`}
             >

@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { Student } from '../../types';
 import { StudentIndividualProfileView } from './StudentIndividualProfileView';
 import { DigitalIdModal } from '../student/DigitalIdModal';
 import { AttendanceCalculatorModal } from '../student/AttendanceCalculatorModal';
+import { PaginationBar } from '../common/PaginationBar';
 import {
   ArrowDownUp,
   ArrowDown,
@@ -84,6 +85,12 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [groupBy, setGroupBy] = useState<OnboardedGroupBy>('NONE');
 
+  // Pagination (50 rows per page keeps DOM light on Android & desktop)
+  const PAGE_SIZE = 50;
+  const [page, setPage] = useState(1);
+  const [showAllRows, setShowAllRows] = useState(false);
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
   // Modals
   const [viewingIdStudent, setViewingIdStudent] = useState<Student | null>(null);
   const [calcStudentId, setCalcStudentId] = useState<string | null>(null);
@@ -130,7 +137,7 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
   }, [students, getStudentAttendanceSummary]);
 
   const filteredAndSortedStudents = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
 
     const filtered = students.filter(s => {
       const year = s.yearOfStudy || Math.ceil((s.currentSemester || 1) / 2);
@@ -253,7 +260,7 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
     });
   }, [
     students,
-    searchQuery,
+    deferredSearchQuery,
     filterDept,
     filterYear,
     filterSem,
@@ -265,6 +272,21 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
     deptMap,
     progMap,
     attendanceMap
+  ]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [
+    deferredSearchQuery,
+    filterDept,
+    filterYear,
+    filterSem,
+    filterProgramme,
+    filterBatch,
+    filterStatus,
+    sortBy,
+    sortDir,
+    groupBy
   ]);
 
   // Group rows into sections when Group By is active
@@ -336,6 +358,46 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
 
     return entries;
   }, [groupBy, filteredAndSortedStudents, deptMap, progMap, sortDir]);
+
+  // Slice rendered sections across the active 50-row window so DOM stays fast even in grouped view
+  const pagedSections = useMemo(() => {
+    if (showAllRows) {
+      return groupedSections.map(sec => ({
+        ...sec,
+        visibleItems: sec.items,
+        startOffset: 0
+      }));
+    }
+    const pageStart = (page - 1) * PAGE_SIZE;
+    const pageEnd = pageStart + PAGE_SIZE;
+    let cursor = 0;
+    const sliced: Array<{
+      key: string;
+      title: string;
+      items: Student[];
+      visibleItems: Student[];
+      startOffset: number;
+    }> = [];
+
+    for (const sec of groupedSections) {
+      const secStart = cursor;
+      const secEnd = cursor + sec.items.length;
+      cursor = secEnd;
+
+      if (secEnd <= pageStart || secStart >= pageEnd) continue;
+
+      const localStart = Math.max(0, pageStart - secStart);
+      const localEnd = Math.min(sec.items.length, pageEnd - secStart);
+      sliced.push({
+        key: sec.key,
+        title: sec.title,
+        items: sec.items,
+        visibleItems: sec.items.slice(localStart, localEnd),
+        startOffset: secStart + localStart
+      });
+    }
+    return sliced;
+  }, [groupedSections, page, showAllRows]);
 
   const activeStudentsCount = useMemo(
     () => students.filter(s => (s.status || 'ACTIVE') === 'ACTIVE').length,
@@ -737,7 +799,7 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
         </div>
       ) : (
         <div className="space-y-5">
-          {groupedSections.map(section => (
+          {pagedSections.map(section => (
             <div
               key={section.key}
               className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
@@ -822,7 +884,7 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                    {section.items.map((student, idx) => {
+                    {section.visibleItems.map((student, idx) => {
                       const dept = deptMap.get(student.homeDepartmentId);
                       const prog = progMap.get(student.programmeId);
                       const year = student.yearOfStudy || Math.ceil((student.currentSemester || 1) / 2);
@@ -839,7 +901,7 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
                           className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
                         >
                           <td className="py-3 px-4 font-mono tabular-nums text-slate-400">
-                            {idx + 1}
+                            {section.startOffset + idx + 1}
                           </td>
 
                           <td className="py-3 px-4">
@@ -968,6 +1030,18 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
               </div>
             </div>
           ))}
+
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <PaginationBar
+              totalItems={filteredAndSortedStudents.length}
+              page={page}
+              pageSize={PAGE_SIZE}
+              showAll={showAllRows}
+              onPageChange={setPage}
+              onToggleShowAll={() => setShowAllRows(prev => !prev)}
+              itemLabel="students"
+            />
+          </div>
         </div>
       )}
 

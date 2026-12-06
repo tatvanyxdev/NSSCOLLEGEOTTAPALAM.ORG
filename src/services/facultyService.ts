@@ -39,19 +39,29 @@ export const facultyService = {
       const verifiedDeptId = await safeDepartmentId(fac.departmentId);
 
       const cleanEmpCode = (fac.employeeId?.trim() || (fac as any).employeeCode?.trim()) || null;
+      const photoVal = fac.profileImageUrl || (fac as any).profilePhotoUrl || null;
+      const resolvedRoles = fac.roles && fac.roles.length > 0 ? fac.roles : ['TEACHER'];
+      const resolvedStatus = fac.status || (fac.isActive === false ? 'INACTIVE' : 'ACTIVE');
+
       const payload: any = {
         employee_id: cleanEmpCode,
         employee_code: cleanEmpCode,
         full_name: fac.fullName,
-        email: fac.email || null,
+        name: fac.fullName,
+        email: fac.email?.trim() || null,
         phone: phoneVal,
         mobile_number: phoneVal,
+        phone_number: phoneVal,
         department_id: verifiedDeptId,
         designation: fac.designation || 'Assistant Professor',
-        profile_photo_url: fac.profileImageUrl || (fac as any).profilePhotoUrl || null,
-        username: fac.username || null,
-        password: fac.password || null,
-        is_active: fac.isActive ?? true
+        qualification: fac.qualification?.trim() || null,
+        profile_photo_url: photoVal,
+        profile_image_url: photoVal,
+        username: fac.username?.trim() || null,
+        password: fac.password?.trim() || null,
+        roles: resolvedRoles,
+        status: resolvedStatus,
+        is_active: fac.isActive ?? (resolvedStatus === 'ACTIVE')
       };
       const { data, error } = await resilientInsert('faculty', payload, true);
       if (error) throw error;
@@ -70,22 +80,38 @@ export const facultyService = {
         payload.employee_id = cleanEmp;
         payload.employee_code = cleanEmp;
       }
-      if (fac.fullName !== undefined) payload.full_name = fac.fullName;
-      if (fac.email !== undefined) payload.email = fac.email;
+      if (fac.fullName !== undefined) {
+        payload.full_name = fac.fullName;
+        payload.name = fac.fullName;
+      }
+      if (fac.email !== undefined) payload.email = fac.email?.trim() || null;
       if (fac.phone !== undefined || fac.phoneNumber !== undefined || (fac as any).mobileNumber !== undefined) {
         const phoneVal = fac.phone || fac.phoneNumber || (fac as any).mobileNumber || null;
         payload.phone = phoneVal;
         payload.mobile_number = phoneVal;
+        payload.phone_number = phoneVal;
       }
       if (fac.departmentId !== undefined) {
         payload.department_id = await safeDepartmentId(fac.departmentId);
       }
       if (fac.designation !== undefined) payload.designation = fac.designation;
+      if (fac.qualification !== undefined) payload.qualification = fac.qualification?.trim() || null;
       if (fac.profileImageUrl !== undefined || (fac as any).profilePhotoUrl !== undefined) {
-        payload.profile_photo_url = fac.profileImageUrl || (fac as any).profilePhotoUrl;
+        const photoVal = fac.profileImageUrl || (fac as any).profilePhotoUrl || null;
+        payload.profile_photo_url = photoVal;
+        payload.profile_image_url = photoVal;
       }
-      if (fac.username !== undefined) payload.username = fac.username;
-      if (fac.password !== undefined) payload.password = fac.password;
+      if (fac.username !== undefined) payload.username = fac.username?.trim() || null;
+      if (fac.password !== undefined && fac.password.trim() !== '') payload.password = fac.password.trim();
+      if (fac.roles !== undefined) {
+        payload.roles = fac.roles.length > 0 ? fac.roles : ['TEACHER'];
+      }
+      if (fac.status !== undefined) {
+        payload.status = fac.status;
+        if (fac.isActive === undefined) {
+          payload.is_active = fac.status === 'ACTIVE';
+        }
+      }
       if (fac.isActive !== undefined) payload.is_active = fac.isActive;
 
       const validId = toValidUuid(id) || id;
