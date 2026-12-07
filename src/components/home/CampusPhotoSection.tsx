@@ -32,21 +32,21 @@ export const CampusPhotoSection: React.FC<CampusPhotoSectionProps> = ({ onLoginC
     },
     {
       id: 'library-wing',
-      image: '/assets/library-facade.jpg',
+      image: './assets/library-facade.jpg',
       caption: 'Central Library & Learning Resource Center (55,000+ Volumes)',
       badge: 'Knowledge Hub',
       objectPos: 'object-[center_35%]'
     },
     {
       id: 'science-complex',
-      image: '/assets/science-lab.jpg',
+      image: './assets/science-lab.jpg',
       caption: 'DST-FIST Supported Advanced Scientific Research Laboratories',
       badge: 'DST-FIST Research',
       objectPos: 'object-[center_40%]'
     },
     {
       id: 'campus-greens',
-      image: '/assets/campus-trees.jpg',
+      image: './assets/campus-trees.jpg',
       caption: '41-Acre Lush Green Biodiversity Campus in Palappuram, Valluvanad',
       badge: 'Eco-Green Campus',
       objectPos: 'object-[center_30%]'
@@ -116,6 +116,12 @@ export const CampusPhotoSection: React.FC<CampusPhotoSectionProps> = ({ onLoginC
               <img
                 src={slide.image}
                 alt={`NSS College Ottapalam - ${slide.caption}`}
+                onError={(e) => {
+                  const img = e.currentTarget;
+                  if (img.src !== COLLEGE_PHOTO_URL) {
+                    img.src = COLLEGE_PHOTO_URL;
+                  }
+                }}
                 className={`w-full h-full object-cover ${slide.objectPos} filter contrast-[103%] brightness-[95%] transition-transform duration-7000 ease-out ${
                   isActive ? 'scale-105' : 'scale-100'
                 }`}

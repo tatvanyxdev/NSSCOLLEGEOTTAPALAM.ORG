@@ -27,11 +27,10 @@ Most React / Vite apps suffer from a stuck blank white screen on GitHub Pages be
 
 ### Option 1: Automatic Deployment via GitHub Actions (Recommended)
 
-1. **Push your code to GitHub**:
+1. **Push your code to GitHub** (a local `main` commit is already prepared):
    ```bash
-   git add .
-   git commit -m "Configure GitHub Pages deployment with anti-blank-screen protection"
-   git push origin main
+   git remote add origin https://github.com/<your-username>/<your-repo-name>.git
+   git push -u origin main
    ```
 
 2. **Enable GitHub Actions for Pages**:
@@ -42,7 +41,7 @@ Most React / Vite apps suffer from a stuck blank white screen on GitHub Pages be
      👉 **GitHub Actions** (do NOT select "Deploy from a branch").
 
 3. **That's it!**:
-   - The included workflow `.github/workflows/deploy.yml` will automatically trigger, install dependencies, build the production bundle, and deploy to your live GitHub Pages URL:
+   - The included workflow `.github/workflows/deploy.yml` will automatically trigger, install dependencies, run TypeScript checks, build the production bundle (`./dist`), and deploy to your live GitHub Pages URL:
      `https://<your-username>.github.io/<your-repo-name>/`
    - You can watch progress in the **Actions** tab of your repository.
 
@@ -61,10 +60,13 @@ If you prefer building locally and pushing to a `gh-pages` branch:
 
 ---
 
-## 🔑 Supabase Database Connection on GitHub Pages
+## 🔑 Supabase Database Connection & Migrations
 
-The Supabase database connection works automatically on GitHub Pages. The code includes production fallbacks to the configured NSS College database:
-- **Supabase URL**: `https://jpirkjbqirkwsmesusqa.supabase.co`
+The Supabase database connection works automatically on GitHub Pages. Ensure your live Supabase SQL Editor has executed the latest migrations from `supabase/migrations/`:
+1. `20261124_complete_security_hardening.sql`
+2. `20261206_email_otp_forgot_password.sql`
+3. `20261206_fix_faculty_subject_requests_and_rls.sql`
+4. `20261207_fix_faculty_students_visibility_rls.sql`
 
 If you ever wish to override credentials in your GitHub Actions build:
 1. In your GitHub repo, go to **Settings → Secrets and variables → Actions**.

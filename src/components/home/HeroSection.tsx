@@ -147,7 +147,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                       alt="NSS Logo"
                       className="w-full h-full object-contain"
                       onError={(e) => {
-                        (e.target as HTMLImageElement).src = '/images/nss-logo.svg';
+                        (e.target as HTMLImageElement).src = './images/nss-logo.svg';
                       }}
                       loading="eager"
                     />

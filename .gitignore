@@ -4,5 +4,13 @@ dist/
 coverage/
 .DS_Store
 *.log
+*.tsbuildinfo
+server.js
 .env*
 !.env.example
+.aistudio/
+.capacitor/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

@@ -100,7 +100,7 @@ export const StudentLife: React.FC = () => {
                     }`}>
                       {isNss ? (
                         <img
-                          src="/nss-logo.svg"
+                          src="./nss-logo.svg"
                           alt="National Service Scheme Official Konark Wheel Logo"
                           className="w-7 h-7 object-contain drop-shadow-xs"
                           onError={(e) => {

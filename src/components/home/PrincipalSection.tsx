@@ -9,7 +9,7 @@ export const PrincipalSection: React.FC = () => {
 
   // Multi-source fallback list
   const photoSources = [
-    principal.photoUrl || '/principal.jpg',
+    principal.photoUrl || './principal.jpg',
     ...(PRINCIPAL_PHOTO_FALLBACKS || []),
     'https://i.postimg.cc/tYsdMCgr/principal15012025-scaled-(2).jpg',
     'https://i.postimg.cc/Yq3XjvBw/principal15012025-scaled-(2).jpg',

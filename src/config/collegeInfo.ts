@@ -89,7 +89,7 @@ export const COLLEGE_INFO = {
     name: 'Dr. Rajesh R',
     title: 'Principal in Charge',
     role: 'Head of Institution',
-    photoUrl: '/principal.jpg',
+    photoUrl: './principal.jpg',
     briefMessage: 'Welcome to N.S.S. College, Ottapalam. Our institution is dedicated to academic rigor, holistic character-building, and active research within Kerala\'s vibrant Four Year Undergraduate Programme (FYUGP) framework.',
     fullMessage: [
       'Welcome to N.S.S. College, Ottapalam. Since its formal inauguration on 10 July 1961, our institution has stood as an iconic beacon of higher learning in Palakkad District under the visionary stewardship of the Nair Service Society.',
@@ -266,9 +266,9 @@ export const COLLEGE_INFO = {
 };
 
 export const COLLEGE_PHOTO_URL = 'https://i.postimg.cc/K8G79dLH/1000145711-(1)-(1).jpg';
-export const PRINCIPAL_PHOTO_URL = '/principal.jpg';
+export const PRINCIPAL_PHOTO_URL = './principal.jpg';
 export const PRINCIPAL_PHOTO_FALLBACKS = [
-  '/principal.jpg',
+  './principal.jpg',
   'https://i.postimg.cc/tYsdMCgr/principal15012025-scaled-(2).jpg',
   'https://i.postimg.cc/Yq3XjvBw/principal15012025-scaled-(2).jpg'
 ];
