@@ -1225,9 +1225,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab, onNa
       )}
 
       {/* HOD Subject Approval Requests & Allocation Queue */}
-      {['HOD', 'PRINCIPAL', 'SUPER_ADMIN'].includes(activeRole) && (
-        <HodSubjectApprovalsCard onNavigateToStaff={() => navigateTo('staff-enrollment')} />
-      )}
+      {activeRole !== 'STUDENT' &&
+        (['HOD', 'PRINCIPAL', 'SUPER_ADMIN'].includes(activeRole) ||
+          Boolean(user?.roles?.some(r => ['HOD', 'PRINCIPAL', 'SUPER_ADMIN'].includes(r))) ||
+          Boolean(
+            departments.find(
+              d =>
+                d.hodFacultyId &&
+                (d.hodFacultyId === user?.id || (currentFaculty && d.hodFacultyId === currentFaculty.id))
+            )
+          )) && (
+          <HodSubjectApprovalsCard onNavigateToStaff={() => navigateTo('staff-enrollment')} />
+        )}
 
       {/* HOD Faculty Management Console */}
       {['HOD', 'PRINCIPAL', 'SUPER_ADMIN'].includes(activeRole) && (

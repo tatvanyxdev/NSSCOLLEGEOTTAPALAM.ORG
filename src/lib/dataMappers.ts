@@ -470,31 +470,75 @@ export const mapClassTutorAssignmentFromDb = (row: any): any => ({
   createdAt: row.created_at || new Date().toISOString()
 });
 
-export const mapSubjectRequestFromDb = (row: any): any => ({
-  id: String(row.id),
-  requestedBy: String(row.requested_by || row.requestedBy || ''),
-  requestedByFacultyId: row.requested_by_faculty_id || row.requestedByFacultyId || row.requested_by || undefined,
-  departmentId: String(row.department_id || row.departmentId || ''),
-  courseName: String(row.course_name || row.courseName || ''),
-  proposedCourseCode: row.proposed_course_code || row.proposedCourseCode || undefined,
-  courseType: row.course_type || row.courseType || 'MAJOR',
-  programmeId: row.programme_id || row.programmeId || undefined,
-  semesterNumber: row.semester_number ? Number(row.semester_number) : row.semesterNumber ? Number(row.semesterNumber) : undefined,
-  academicYear: row.academic_year || row.academicYear || undefined,
-  academicYearId: row.academic_year_id || row.academicYearId || undefined,
-  existingCourseId: row.existing_course_id || row.existingCourseId || undefined,
-  existingCourseGroupId: row.existing_course_group_id || row.existingCourseGroupId || undefined,
-  proposedGroupName: row.proposed_group_name || row.proposedGroupName || undefined,
-  requestNotes: row.request_notes || row.requestNotes || '',
-  status: row.status || 'PENDING',
-  reviewedBy: row.reviewed_by || row.reviewedBy || undefined,
-  reviewedByFacultyId: row.reviewed_by_faculty_id || row.reviewedByFacultyId || undefined,
-  reviewedAt: row.reviewed_at || row.reviewedAt || undefined,
-  reviewNotes: row.review_notes || row.reviewNotes || undefined,
-  createdAt: row.created_at || row.createdAt || new Date().toISOString(),
-  updatedAt: row.updated_at || row.updatedAt || new Date().toISOString(),
-  isProvisional: row.is_provisional !== undefined ? row.is_provisional : (row.proposed_course_code?.startsWith('TEMP-') ?? false)
-});
+export const mapSubjectRequestFromDb = (row: any): any => {
+  const status = row.status || 'PENDING';
+  const rawCourseCode =
+    row.proposed_course_code ||
+    row.provisional_course_code ||
+    row.proposedCourseCode ||
+    undefined;
+
+  return {
+    id: String(row.id),
+    requestedBy: String(
+      row.requested_by ||
+      row.requested_by_faculty_id ||
+      row.faculty_id ||
+      row.requestedBy ||
+      ''
+    ),
+    requestedByFacultyId:
+      row.requested_by_faculty_id ||
+      row.faculty_id ||
+      row.requestedByFacultyId ||
+      row.requested_by ||
+      undefined,
+    departmentId: String(row.department_id || row.departmentId || ''),
+    courseName: String(
+      row.course_name ||
+      row.provisional_course_title ||
+      row.courseName ||
+      ''
+    ),
+    proposedCourseCode: rawCourseCode,
+    courseType: row.course_type || row.courseType || 'MAJOR',
+    programmeId: row.programme_id || row.programmeId || undefined,
+    semesterNumber: row.semester_number
+      ? Number(row.semester_number)
+      : row.semesterNumber
+      ? Number(row.semesterNumber)
+      : undefined,
+    academicYear: row.academic_year || row.academicYear || undefined,
+    academicYearId: row.academic_year_id || row.academicYearId || undefined,
+    existingCourseId: row.existing_course_id || row.existingCourseId || undefined,
+    existingCourseGroupId:
+      row.existing_course_group_id ||
+      row.existingCourseGroupId ||
+      row.course_offering_id ||
+      undefined,
+    proposedGroupName: row.proposed_group_name || row.proposedGroupName || undefined,
+    requestNotes:
+      row.request_notes ||
+      (status === 'PENDING' ? row.remarks : '') ||
+      row.requestNotes ||
+      '',
+    status,
+    reviewedBy: row.reviewed_by || row.reviewedBy || undefined,
+    reviewedByFacultyId: row.reviewed_by_faculty_id || row.reviewedByFacultyId || row.reviewed_by || undefined,
+    reviewedAt: row.reviewed_at || row.reviewedAt || undefined,
+    reviewNotes:
+      row.review_notes ||
+      (status !== 'PENDING' ? row.remarks : undefined) ||
+      row.reviewNotes ||
+      undefined,
+    createdAt: row.created_at || row.createdAt || new Date().toISOString(),
+    updatedAt: row.updated_at || row.created_at || row.updatedAt || new Date().toISOString(),
+    isProvisional:
+      row.is_provisional !== undefined
+        ? row.is_provisional
+        : Boolean(row.provisional_course_title || rawCourseCode?.startsWith('TEMP-'))
+  };
+};
 
 export const mapAssignmentHistoryFromDb = (row: any): any => ({
   id: String(row.id),
@@ -506,7 +550,7 @@ export const mapAssignmentHistoryFromDb = (row: any): any => ({
   effectiveFrom: row.effective_from ? String(row.effective_from).split('T')[0] : new Date().toISOString().split('T')[0],
   effectiveUntil: row.effective_until ? String(row.effective_until).split('T')[0] : undefined,
   sourceRequestId: row.source_request_id || row.sourceRequestId || undefined,
-  assignedBy: String(row.assigned_by || row.assignedBy || ''),
+  assignedBy: String(row.assigned_by || row.performed_by || row.assignedBy || ''),
   endedBy: row.ended_by || row.endedBy || undefined,
   reason: row.reason || '',
   createdAt: row.created_at || row.createdAt || new Date().toISOString()

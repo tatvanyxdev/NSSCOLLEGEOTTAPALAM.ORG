@@ -98,6 +98,7 @@ import { facultySubjectService } from '../services/facultySubjectService';
 import { firebaseSyncService } from '../services/firebaseSyncService';
 import { pushNotificationService } from '../services/pushNotificationService';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { toValidUuid } from '../lib/uuidMapping';
 import { can, canManageDepartmentScope } from '../config/permissions';
 import { scheduleStorageWrite, cancelAllPendingStorageWrites } from '../lib/idleStorageQueue';
 import { securityShieldService } from '../services/securityShieldService';
@@ -205,6 +206,7 @@ interface CollegeDataContextType {
 
   facultySubjectRequests: FacultySubjectRequest[];
   facultyAssignmentHistory: FacultyAssignmentHistory[];
+  refreshFacultySubjectRequests: () => Promise<void>;
   submitFacultySubjectRequest: (req: Omit<FacultySubjectRequest, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => Promise<{ success: boolean; data?: FacultySubjectRequest; error?: string }>;
   reviewFacultySubjectRequest: (
     requestId: string,
@@ -1126,7 +1128,9 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         specialEventsRes,
         specialRecordsRes,
         overridesRes,
-        tutorRes
+        tutorRes,
+        subjectReqsRes,
+        assignHistRes
       ] = await Promise.allSettled([
         departmentService.getDepartments(),
         programmeService.getProgrammes(),
@@ -1150,7 +1154,9 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         specialAttendanceService.getEvents(),
         specialAttendanceService.getRecords(),
         scheduleOverrideService.getOverrides(),
-        scheduleOverrideService.getClassTutorAssignments()
+        scheduleOverrideService.getClassTutorAssignments(),
+        facultySubjectService.getSubjectRequests(),
+        facultySubjectService.getAssignmentHistory()
       ]);
 
       const health: DomainHealth = {
@@ -1637,6 +1643,15 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
       }
 
+      if (subjectReqsRes.status === 'fulfilled' && !subjectReqsRes.value.error && subjectReqsRes.value.data) {
+        const cleanReqs = subjectReqsRes.value.data.filter(r => !r.id.includes('demo') && !r.id.includes('sample'));
+        setFacultySubjectRequests(cleanReqs);
+      }
+
+      if (assignHistRes.status === 'fulfilled' && !assignHistRes.value.error && assignHistRes.value.data) {
+        setFacultyAssignmentHistory(assignHistRes.value.data);
+      }
+
       startTransition(() => {
         setDomainHealth(health);
         setLastSyncTimestamp(new Date().toISOString());
@@ -1657,6 +1672,25 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       console.warn('Supabase sync error:', err);
       setSyncStatus('OFFLINE');
       setIsDbConnected(false);
+    }
+  };
+
+  const refreshFacultySubjectRequests = async () => {
+    if (!user?.id || !isBrowserOnline() || !isSupabaseConfigured) return;
+    try {
+      const [reqRes, histRes] = await Promise.all([
+        facultySubjectService.getSubjectRequests(),
+        facultySubjectService.getAssignmentHistory()
+      ]);
+      if (!reqRes.error && reqRes.data) {
+        const cleanReqs = reqRes.data.filter(r => !r.id.includes('demo') && !r.id.includes('sample'));
+        setFacultySubjectRequests(cleanReqs);
+      }
+      if (!histRes.error && histRes.data) {
+        setFacultyAssignmentHistory(histRes.data);
+      }
+    } catch (err) {
+      console.warn('Failed to refresh faculty subject requests:', err);
     }
   };
 
@@ -2374,11 +2408,23 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return { success: false, error: 'Department is required.' };
     }
 
+    if (!isBrowserOnline()) {
+      return {
+        success: false,
+        error: 'An internet connection is required to submit a course request to your HOD.'
+      };
+    }
+
     // 2. Check for duplicate pending requests for this teacher & course
+    const normReqBy = toValidUuid(req.requestedBy) || req.requestedBy;
+    const normReqFacId = req.requestedByFacultyId ? toValidUuid(req.requestedByFacultyId) || req.requestedByFacultyId : normReqBy;
     const isDuplicate = facultySubjectRequests.some(r => {
+      const normRBy = toValidUuid(r.requestedBy) || r.requestedBy;
+      const normRFacId = r.requestedByFacultyId ? toValidUuid(r.requestedByFacultyId) || r.requestedByFacultyId : normRBy;
       const isSameTeacher =
         r.requestedBy === req.requestedBy ||
-        (req.requestedByFacultyId && r.requestedByFacultyId === req.requestedByFacultyId);
+        normRBy === normReqBy ||
+        (req.requestedByFacultyId && (r.requestedByFacultyId === req.requestedByFacultyId || normRFacId === normReqFacId));
       const isSameName = r.courseName.trim().toLowerCase() === req.courseName.trim().toLowerCase();
       const isSameCode =
         req.proposedCourseCode &&
@@ -2406,25 +2452,37 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       isProvisional
     };
 
-    // 3. Call database service
+    // 3. Persist in Supabase
     const res = await facultySubjectService.submitSubjectRequest(payloadToService);
-    const newId = res.data?.id || `fsr-${Date.now()}`;
-    const now = new Date().toISOString();
+    if (res.error || !res.data) {
+      return {
+        success: false,
+        error: res.error?.message || 'Failed to save course request in database. Please try again.'
+      };
+    }
 
+    const now = new Date().toISOString();
     const createdReq: FacultySubjectRequest = {
       ...payloadToService,
-      id: newId,
-      status: 'PENDING',
-      createdAt: now,
-      updatedAt: now
+      ...res.data,
+      courseType: res.data.courseType || payloadToService.courseType,
+      proposedGroupName: res.data.proposedGroupName || payloadToService.proposedGroupName,
+      status: res.data.status || 'PENDING'
     };
 
     // 4. Update reactive state
-    setFacultySubjectRequests(prev => [createdReq, ...prev]);
+    setFacultySubjectRequests(prev => [createdReq, ...prev.filter(r => r.id !== createdReq.id)]);
 
     // 5. Add notification for HOD
-    const dept = departments.find(d => d.id === req.departmentId);
-    const reqFaculty = faculty.find(f => f.id === req.requestedBy || f.id === req.requestedByFacultyId);
+    const dept = departments.find(
+      d => d.id === req.departmentId || toValidUuid(d.id) === toValidUuid(req.departmentId)
+    );
+    const reqFaculty = faculty.find(
+      f =>
+        f.id === req.requestedBy ||
+        f.id === req.requestedByFacultyId ||
+        toValidUuid(f.id) === normReqBy
+    );
     const teacherName = reqFaculty?.fullName || 'Teacher';
 
     const notif: AppNotification = {
@@ -2439,7 +2497,7 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
     setNotifications(prev => [notif, ...prev]);
 
-    addAuditLog('SUBMIT_FACULTY_SUBJECT_REQUEST', 'FACULTY_SUBJECT_REQUEST', newId, createdReq);
+    addAuditLog('SUBMIT_FACULTY_SUBJECT_REQUEST', 'FACULTY_SUBJECT_REQUEST', createdReq.id, createdReq);
 
     return { success: true, data: createdReq };
   };
@@ -2474,67 +2532,69 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const today = now.split('T')[0];
     let createdAssignmentId: string | undefined = undefined;
 
-    // Call database service
-    const res = await facultySubjectService.reviewSubjectRequest(
-      requestId,
-      status as any,
-      reviewNotes,
-      reviewerId,
-      approvalOptions
-    );
+    let resolvedCourseId = approvalOptions?.courseId || existingReq.existingCourseId;
+    let resolvedOfferingId = approvalOptions?.courseOfferingId;
+    let resolvedGroupId = approvalOptions?.courseGroupId || existingReq.existingCourseGroupId;
+    const targetFacultyId = approvalOptions?.targetFacultyId || existingReq.requestedByFacultyId || existingReq.requestedBy;
+    const deptId = approvalOptions?.departmentId || existingReq.departmentId;
 
-    // If APPROVED, ensure Course, Offering, CourseGroup, and FacultyCourseAssignment exist
+    // If APPROVED, ensure Course, CourseOffering, and CourseGroup are persisted in Supabase BEFORE creating assignment
     if (status === 'APPROVED') {
-      const targetFacultyId = approvalOptions?.targetFacultyId || existingReq.requestedByFacultyId || existingReq.requestedBy;
-      const deptId = approvalOptions?.departmentId || existingReq.departmentId;
-      const courseName = approvalOptions?.courseName || existingReq.courseName;
-      const courseCode = approvalOptions?.proposedCourseCode || existingReq.proposedCourseCode || `TEMP-2026-${randomDigits(4)}`;
+      const courseTitle = (approvalOptions?.courseName || existingReq.courseName).trim();
+      const courseCode = (approvalOptions?.proposedCourseCode || existingReq.proposedCourseCode || `TEMP-2026-${randomDigits(4)}`).toUpperCase();
+      const reqType = (approvalOptions?.courseType || existingReq.courseType || 'MAJOR').toUpperCase();
 
       // 1. Course ID
-      let resolvedCourseId = approvalOptions?.courseId || existingReq.existingCourseId;
       if (!resolvedCourseId) {
-        // Find existing course by code or title
         const existingC = courses.find(
-          c => c.courseCode.toLowerCase() === courseCode.toLowerCase() ||
-               c.courseTitle.toLowerCase() === courseName.toLowerCase()
+          c =>
+            c.courseCode.toLowerCase() === courseCode.toLowerCase() ||
+            (c.courseTitle.toLowerCase() === courseTitle.toLowerCase() &&
+              (c.departmentId === deptId || toValidUuid(c.departmentId) === toValidUuid(deptId)))
         );
         if (existingC) {
           resolvedCourseId = existingC.id;
         } else {
-          // Create new course
-          const newCourseId = `c-${Date.now()}`;
-          const defaultCategory = courseCategories[0]?.id || 'cat-major';
-          const newCourse: Course = {
-            id: newCourseId,
-            courseCode: courseCode.toUpperCase(),
-            courseTitle: courseName,
+          const matchedCat =
+            courseCategories.find(cat => cat.code.toUpperCase() === reqType) ||
+            courseCategories[0];
+          const newCourseDraft: Omit<Course, 'id'> = {
+            courseCode,
+            courseTitle,
             departmentId: deptId,
-            categoryId: defaultCategory,
+            categoryId: matchedCat?.id || 'cat-major',
             credits: 3,
             practicalHours: 0,
             lectureHours: 3,
             isActive: true,
             defaultSemester: existingReq.semesterNumber || 1
           };
-          setCourses(prev => [...prev, newCourse]);
-          resolvedCourseId = newCourseId;
+
+          const createdCourseRes = await courseService.createCourse(newCourseDraft);
+          if (createdCourseRes.error || !createdCourseRes.data) {
+            return {
+              success: false,
+              error: createdCourseRes.error?.message || 'Failed to create course record in database.'
+            };
+          }
+          const persistedCourse = createdCourseRes.data;
+          setCourses(prev => [...prev.filter(c => c.id !== persistedCourse.id), persistedCourse]);
+          resolvedCourseId = persistedCourse.id;
         }
       }
 
       // 2. Course Offering ID
-      let resolvedOfferingId = approvalOptions?.courseOfferingId;
       if (!resolvedOfferingId) {
         const existingOff = courseOfferings.find(
-          o => o.courseId === resolvedCourseId &&
-               o.academicYear === (existingReq.academicYear || settings.activeAcademicYear)
+          o =>
+            (o.courseId === resolvedCourseId || toValidUuid(o.courseId) === toValidUuid(resolvedCourseId!)) &&
+            o.academicYear === (existingReq.academicYear || settings.activeAcademicYear)
         );
         if (existingOff) {
           resolvedOfferingId = existingOff.id;
         } else {
-          const newOffId = `off-${Date.now()}`;
-          const newOff: CourseOffering = {
-            id: newOffId,
-            courseId: resolvedCourseId,
+          const newOffDraft: Omit<CourseOffering, 'id'> = {
+            courseId: resolvedCourseId!,
             academicYear: existingReq.academicYear || settings.activeAcademicYear,
             semesterNumber: existingReq.semesterNumber || 1,
             departmentId: deptId,
@@ -2543,33 +2603,75 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             maxStrength: 50,
             isActive: true
           };
-          setCourseOfferings(prev => [...prev, newOff]);
-          resolvedOfferingId = newOffId;
+          const createdOffRes = await courseService.createOffering(newOffDraft);
+          if (createdOffRes.error || !createdOffRes.data) {
+            return {
+              success: false,
+              error: createdOffRes.error?.message || 'Failed to create course offering in database.'
+            };
+          }
+          const persistedOff = createdOffRes.data;
+          setCourseOfferings(prev => [...prev.filter(o => o.id !== persistedOff.id), persistedOff]);
+          resolvedOfferingId = persistedOff.id;
         }
       }
 
       // 3. Course Group ID
-      let resolvedGroupId = approvalOptions?.courseGroupId || existingReq.existingCourseGroupId;
       if (!resolvedGroupId) {
-        const existingGrp = courseGroups.find(g => g.courseOfferingId === resolvedOfferingId);
+        const desiredGroupName = (approvalOptions?.groupName || existingReq.proposedGroupName || `${courseTitle} - Batch A`).trim();
+        const existingGrp = courseGroups.find(
+          g =>
+            (g.courseOfferingId === resolvedOfferingId || toValidUuid(g.courseOfferingId) === toValidUuid(resolvedOfferingId!)) &&
+            g.groupName.trim().toLowerCase() === desiredGroupName.toLowerCase()
+        );
         if (existingGrp) {
           resolvedGroupId = existingGrp.id;
         } else {
-          const newGrpId = `grp-${Date.now()}`;
-          const groupName = approvalOptions?.groupName || existingReq.proposedGroupName || `${courseName} - Batch A`;
-          const newGrp: CourseGroup = {
-            id: newGrpId,
-            courseOfferingId: resolvedOfferingId,
-            groupName,
+          const newGrpDraft: Omit<CourseGroup, 'id'> = {
+            courseOfferingId: resolvedOfferingId!,
+            groupName: desiredGroupName,
             capacity: 50,
             room: 'LH-101',
             isActive: true
           };
-          setCourseGroups(prev => [...prev, newGrp]);
-          resolvedGroupId = newGrpId;
+          const createdGrpRes = await courseService.createGroup(newGrpDraft);
+          if (createdGrpRes.error || !createdGrpRes.data) {
+            return {
+              success: false,
+              error: createdGrpRes.error?.message || 'Failed to create course group in database.'
+            };
+          }
+          const persistedGrp = createdGrpRes.data;
+          setCourseGroups(prev => [...prev.filter(g => g.id !== persistedGrp.id), persistedGrp]);
+          resolvedGroupId = persistedGrp.id;
         }
       }
+    }
 
+    // Call database service with verified course / offering / group IDs
+    const res = await facultySubjectService.reviewSubjectRequest(
+      requestId,
+      status as any,
+      reviewNotes,
+      reviewerId,
+      {
+        ...(approvalOptions || {}),
+        courseId: resolvedCourseId,
+        courseOfferingId: resolvedOfferingId,
+        courseGroupId: resolvedGroupId,
+        targetFacultyId,
+        departmentId: deptId
+      }
+    );
+
+    if (!res.success) {
+      return {
+        success: false,
+        error: res.error?.message || 'Failed to update subject request in database.'
+      };
+    }
+
+    if (status === 'APPROVED' && resolvedGroupId) {
       // 4. Create active assignment in facultyAssignments
       const assignId = res.assignmentId || `fca-${Date.now()}`;
       createdAssignmentId = assignId;
@@ -4672,6 +4774,7 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       deleteFacultyAssignment,
       facultySubjectRequests,
       facultyAssignmentHistory,
+      refreshFacultySubjectRequests,
       submitFacultySubjectRequest,
       reviewFacultySubjectRequest,
       reassignFacultySubject,

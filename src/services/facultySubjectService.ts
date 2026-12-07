@@ -44,11 +44,9 @@ export const facultySubjectService = {
         .select('*')
         .order('created_at', { ascending: false });
 
-      if (filter?.requestedBy) {
-        query = query.or(`requested_by.eq.${filter.requestedBy},requested_by_faculty_id.eq.${filter.requestedBy}`);
-      }
       if (filter?.departmentId) {
-        query = query.eq('department_id', filter.departmentId);
+        const validDept = toValidUuid(filter.departmentId) || filter.departmentId;
+        query = query.eq('department_id', validDept);
       }
       if (filter?.status) {
         query = query.eq('status', filter.status);
@@ -56,7 +54,20 @@ export const facultySubjectService = {
 
       const { data, error } = await query;
       if (error) throw error;
-      return { data: (data || []).map(mapSubjectRequestFromDb), error: null };
+
+      let mapped = (data || []).map(mapSubjectRequestFromDb);
+      if (filter?.requestedBy) {
+        const target = toValidUuid(filter.requestedBy) || filter.requestedBy;
+        mapped = mapped.filter(
+          r =>
+            r.requestedBy === filter.requestedBy ||
+            r.requestedBy === target ||
+            r.requestedByFacultyId === filter.requestedBy ||
+            r.requestedByFacultyId === target
+        );
+      }
+
+      return { data: mapped, error: null };
     } catch (err: any) {
       console.warn('Supabase facultySubjectService.getSubjectRequests fallback:', err?.message || err);
       return { data: null, error: err };
@@ -70,14 +81,35 @@ export const facultySubjectService = {
     req: Omit<FacultySubjectRequest, 'id' | 'createdAt' | 'updatedAt' | 'status'>
   ): Promise<{ data: FacultySubjectRequest | null; error: Error | null }> {
     try {
-      const verifiedDeptId = (await safeDepartmentId(req.departmentId)) || req.departmentId;
-      const verifiedFacultyId = (await safeFacultyId(req.requestedByFacultyId || req.requestedBy)) || req.requestedBy;
+      const verifiedDeptId = (await safeDepartmentId(req.departmentId)) || toValidUuid(req.departmentId) || req.departmentId;
+      const rawFacId = req.requestedByFacultyId || req.requestedBy;
+      const verifiedFacultyId = (await safeFacultyId(rawFacId)) || toValidUuid(rawFacId) || rawFacId;
+
+      if (!verifiedDeptId) {
+        throw new Error('Selected department could not be verified in database.');
+      }
+
+      // If Supabase GoTrue session is present (OTP/Google), prefer authUser.id for requested_by only if legacy auth.users FK exists;
+      // otherwise custom ERP faculty UUID works with aligned schema.
+      let authUserId: string | null = null;
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        if (authData?.user?.id) authUserId = authData.user.id;
+      } catch {
+        // ignore custom session without GoTrue JWT
+      }
+
+      const requestedByUuid = toValidUuid(req.requestedBy) || toValidUuid(verifiedFacultyId) || req.requestedBy;
 
       const payload: any = {
-        requested_by: toValidUuid(req.requestedBy) || toValidUuid(verifiedFacultyId) || req.requestedBy,
+        requested_by: requestedByUuid,
+        requested_by_faculty_id: toValidUuid(verifiedFacultyId) || verifiedFacultyId,
+        faculty_id: toValidUuid(verifiedFacultyId) || verifiedFacultyId,
         department_id: toValidUuid(verifiedDeptId) || verifiedDeptId,
         course_name: req.courseName.trim(),
+        provisional_course_title: req.courseName.trim(),
         proposed_course_code: req.proposedCourseCode?.trim() || null,
+        provisional_course_code: req.proposedCourseCode?.trim() || null,
         course_type: req.courseType || 'MAJOR',
         programme_id: req.programmeId ? toValidUuid(req.programmeId) || req.programmeId : null,
         semester_number: req.semesterNumber || 1,
@@ -86,10 +118,28 @@ export const facultySubjectService = {
         existing_course_group_id: req.existingCourseGroupId ? toValidUuid(req.existingCourseGroupId) || req.existingCourseGroupId : null,
         proposed_group_name: req.proposedGroupName?.trim() || null,
         request_notes: req.requestNotes?.trim() || null,
+        remarks: req.requestNotes?.trim() || null,
+        is_provisional: Boolean(req.isProvisional),
         status: 'PENDING'
       };
 
-      const { data, error } = await resilientInsert('faculty_subject_requests', payload, true);
+      let insertRes = await resilientInsert('faculty_subject_requests', payload, true);
+
+      // Fallback if legacy table still has strict FK `requested_by REFERENCES auth.users(id)` and a GoTrue session exists
+      if (
+        insertRes.error &&
+        String(insertRes.error?.message || '').toLowerCase().includes('requested_by') &&
+        String(insertRes.error?.message || '').toLowerCase().includes('foreign key') &&
+        authUserId
+      ) {
+        insertRes = await resilientInsert(
+          'faculty_subject_requests',
+          { ...payload, requested_by: authUserId },
+          true
+        );
+      }
+
+      const { data, error } = insertRes;
       if (error) throw error;
 
       const savedRequest = data ? mapSubjectRequestFromDb(data) : null;
@@ -135,23 +185,44 @@ export const facultySubjectService = {
   ): Promise<{ success: boolean; error: Error | null; assignmentId?: string }> {
     try {
       const validReqId = toValidUuid(requestId) || requestId;
-      const validReviewerId = (await safeFacultyId(reviewerId)) || reviewerId;
+      const validReviewerId = (await safeFacultyId(reviewerId)) || toValidUuid(reviewerId) || reviewerId;
       const now = new Date().toISOString();
+
+      let authUserId: string | null = null;
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        if (authData?.user?.id) authUserId = authData.user.id;
+      } catch {
+        // ignore
+      }
 
       const updatePayload: any = {
         status,
         reviewed_by: toValidUuid(validReviewerId) || validReviewerId,
+        reviewed_by_faculty_id: toValidUuid(validReviewerId) || validReviewerId,
         reviewed_at: now,
         review_notes: reviewNotes.trim() || null,
         updated_at: now
       };
+      if (approvalOptions?.courseOfferingId) {
+        updatePayload.course_offering_id = toValidUuid(approvalOptions.courseOfferingId) || approvalOptions.courseOfferingId;
+      }
+      if (approvalOptions?.courseGroupId) {
+        updatePayload.existing_course_group_id = toValidUuid(approvalOptions.courseGroupId) || approvalOptions.courseGroupId;
+      }
 
-      const { error: updateError } = await resilientUpdate(
-        'faculty_subject_requests',
-        validReqId,
-        updatePayload
-      );
-      if (updateError) throw updateError;
+      let updateRes = await resilientUpdate('faculty_subject_requests', validReqId, updatePayload);
+      if (
+        !updateRes.success &&
+        String(updateRes.error?.message || '').toLowerCase().includes('reviewed_by') &&
+        String(updateRes.error?.message || '').toLowerCase().includes('foreign key')
+      ) {
+        updateRes = await resilientUpdate('faculty_subject_requests', validReqId, {
+          ...updatePayload,
+          reviewed_by: authUserId || null
+        });
+      }
+      if (updateRes.error) throw updateRes.error;
 
       let createdAssignmentId: string | undefined = undefined;
 
@@ -160,10 +231,14 @@ export const facultySubjectService = {
         const { courseOfferingId, courseGroupId, targetFacultyId, departmentId } = approvalOptions;
 
         if (courseGroupId && targetFacultyId) {
-          const verifiedFacId = (await safeFacultyId(targetFacultyId)) || targetFacultyId;
-          const verifiedOffId = courseOfferingId ? (await safeOfferingId(courseOfferingId)) || courseOfferingId : null;
-          const verifiedGrpId = (await safeGroupId(courseGroupId)) || courseGroupId;
-          const verifiedDeptId = departmentId ? (await safeDepartmentId(departmentId)) || departmentId : null;
+          const verifiedFacId = (await safeFacultyId(targetFacultyId)) || toValidUuid(targetFacultyId) || targetFacultyId;
+          const verifiedOffId = courseOfferingId
+            ? (await safeOfferingId(courseOfferingId)) || toValidUuid(courseOfferingId) || courseOfferingId
+            : null;
+          const verifiedGrpId = (await safeGroupId(courseGroupId)) || toValidUuid(courseGroupId) || courseGroupId;
+          const verifiedDeptId = departmentId
+            ? (await safeDepartmentId(departmentId)) || toValidUuid(departmentId) || departmentId
+            : null;
 
           // 1. Insert into faculty_course_assignments
           const assignPayload: any = {
@@ -175,19 +250,27 @@ export const facultySubjectService = {
             is_active: true
           };
 
-          const { data: assignData } = await resilientInsert('faculty_course_assignments', assignPayload, true);
+          const { data: assignData, error: assignErr } = await resilientInsert(
+            'faculty_course_assignments',
+            assignPayload,
+            true
+          );
+          if (assignErr) throw assignErr;
           if (assignData?.id) createdAssignmentId = assignData.id;
 
           // 2. Insert into faculty_assignment_history
           const historyPayload: any = {
             course_group_id: toValidUuid(verifiedGrpId) || verifiedGrpId,
+            course_offering_id: verifiedOffId ? toValidUuid(verifiedOffId) || verifiedOffId : null,
             faculty_id: toValidUuid(verifiedFacId) || verifiedFacId,
-            faculty_auth_user_id: toValidUuid(verifiedFacId) || null,
+            faculty_auth_user_id: authUserId,
             department_id: verifiedDeptId ? toValidUuid(verifiedDeptId) || verifiedDeptId : null,
             assignment_role: 'PRIMARY',
             effective_from: now.split('T')[0],
             source_request_id: toValidUuid(validReqId) || null,
             assigned_by: toValidUuid(validReviewerId) || validReviewerId,
+            action: 'REQUEST_APPROVED',
+            performed_by: toValidUuid(validReviewerId) || validReviewerId,
             reason: `Approved Subject Request: ${reviewNotes || 'HOD Approval'}`
           };
 

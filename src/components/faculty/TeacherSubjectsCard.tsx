@@ -1,7 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { TeacherAddSubjectModal } from './TeacherAddSubjectModal';
+import { toValidUuid } from '../../lib/uuidMapping';
 import {
   BookOpen,
   Plus,
@@ -19,6 +20,14 @@ interface TeacherSubjectsCardProps {
   onMarkSubject?: (courseOfferingId: string, courseGroupId: string) => void;
 }
 
+const sameId = (a?: string | null, b?: string | null): boolean => {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const ua = toValidUuid(a);
+  const ub = toValidUuid(b);
+  return Boolean(ua && ub && ua === ub);
+};
+
 export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
   onNavigateToAttendance,
   onMarkSubject
@@ -32,16 +41,21 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
     courseGroups,
     courseCategories,
     departments,
-    studentCourseRegistrations
+    studentCourseRegistrations,
+    refreshFacultySubjectRequests
   } = useCollegeData();
 
   const { user } = useAuth();
+
+  useEffect(() => {
+    refreshFacultySubjectRequests();
+  }, [user?.id]);
 
   const currentFaculty = useMemo(() => {
     return (
       faculty.find(
         f =>
-          f.id === user?.id ||
+          sameId(f.id, user?.id) ||
           (f.email && user?.email && f.email.toLowerCase() === user.email.toLowerCase()) ||
           (f.username && user?.name && f.username.toLowerCase() === user.name.toLowerCase())
       ) || null
@@ -56,20 +70,20 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
   const approvedAssignments = useMemo(() => {
     if (!teacherId) return [];
     const myAssignments = facultyAssignments.filter(
-      fa => fa.facultyId === teacherId && fa.isActive !== false
+      fa => sameId(fa.facultyId, teacherId) && fa.isActive !== false
     );
 
     return myAssignments.map(fa => {
-      const group = courseGroups.find(g => g.id === fa.courseGroupId);
+      const group = courseGroups.find(g => sameId(g.id, fa.courseGroupId));
       const offering = courseOfferings.find(
-        o => o.id === fa.courseOfferingId || o.id === group?.courseOfferingId
+        o => sameId(o.id, fa.courseOfferingId) || sameId(o.id, group?.courseOfferingId)
       );
-      const course = courses.find(c => c.id === offering?.courseId);
-      const category = courseCategories.find(cat => cat.id === course?.categoryId);
-      const dept = departments.find(d => d.id === course?.departmentId);
+      const course = courses.find(c => sameId(c.id, offering?.courseId));
+      const category = courseCategories.find(cat => sameId(cat.id, course?.categoryId));
+      const dept = departments.find(d => sameId(d.id, course?.departmentId));
 
       const studentCount = studentCourseRegistrations.filter(
-        r => r.courseGroupId === fa.courseGroupId && (r.status === 'APPROVED' || r.registrationStatus === 'APPROVED')
+        r => sameId(r.courseGroupId, fa.courseGroupId) && (r.status === 'APPROVED' || r.registrationStatus === 'APPROVED')
       ).length;
 
       return {
@@ -87,7 +101,7 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
   const pendingRequests = useMemo(() => {
     if (!teacherId) return [];
     return facultySubjectRequests.filter(
-      r => (r.requestedBy === teacherId || r.requestedByFacultyId === teacherId) && r.status === 'PENDING'
+      r => (sameId(r.requestedBy, teacherId) || sameId(r.requestedByFacultyId, teacherId)) && r.status === 'PENDING'
     );
   }, [teacherId, facultySubjectRequests]);
 
@@ -95,7 +109,7 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
     if (!teacherId) return [];
     return facultySubjectRequests.filter(
       r =>
-        (r.requestedBy === teacherId || r.requestedByFacultyId === teacherId) &&
+        (sameId(r.requestedBy, teacherId) || sameId(r.requestedByFacultyId, teacherId)) &&
         (r.status === 'REJECTED' || r.status === 'NEEDS_CHANGES' || r.status === 'RETURNED')
     );
   }, [teacherId, facultySubjectRequests]);
@@ -321,6 +335,7 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
         <TeacherAddSubjectModal
           isOpen={isAddModalOpen}
           onClose={() => setIsAddModalOpen(false)}
+          onSuccess={() => refreshFacultySubjectRequests()}
         />
       )}
     </div>

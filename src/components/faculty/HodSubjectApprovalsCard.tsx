@@ -1,26 +1,30 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { FacultySubjectRequest } from '../../types';
 import { HodSubjectReviewModal } from './HodSubjectReviewModal';
+import { toValidUuid } from '../../lib/uuidMapping';
 import {
   BookOpen,
   Clock,
   CheckCircle2,
-  XCircle,
-  AlertTriangle,
   User,
   ArrowRight,
   Eye,
-  Calendar,
-  Building,
-  Check,
-  Sparkles
+  RefreshCw
 } from 'lucide-react';
 
 interface HodSubjectApprovalsCardProps {
   onNavigateToStaff?: () => void;
 }
+
+const sameId = (a?: string | null, b?: string | null): boolean => {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const ua = toValidUuid(a);
+  const ub = toValidUuid(b);
+  return Boolean(ua && ub && ua === ub);
+};
 
 export const HodSubjectApprovalsCard: React.FC<HodSubjectApprovalsCardProps> = ({
   onNavigateToStaff
@@ -29,60 +33,94 @@ export const HodSubjectApprovalsCard: React.FC<HodSubjectApprovalsCardProps> = (
     facultySubjectRequests,
     faculty,
     departments,
-    courses
+    refreshFacultySubjectRequests
   } = useCollegeData();
 
   const { user, activeRole } = useAuth();
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Find HOD's department
+  useEffect(() => {
+    refreshFacultySubjectRequests();
+  }, [user?.id, activeRole]);
+
+  const handleManualRefresh = async () => {
+    setIsRefreshing(true);
+    try {
+      await refreshFacultySubjectRequests();
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
+  // Find HOD's faculty profile
   const currentFaculty = useMemo(() => {
     return (
       faculty.find(
         f =>
-          f.id === user?.id ||
+          sameId(f.id, user?.id) ||
           (f.email && user?.email && f.email.toLowerCase() === user.email.toLowerCase()) ||
           (f.username && user?.name && f.username.toLowerCase() === user.name.toLowerCase())
       ) || null
     );
   }, [faculty, user]);
 
+  const isCollegeWideApprover =
+    activeRole === 'SUPER_ADMIN' ||
+    activeRole === 'PRINCIPAL' ||
+    Boolean(user?.roles?.includes('SUPER_ADMIN') || user?.roles?.includes('PRINCIPAL'));
+
   const hodDeptId = useMemo(() => {
-    if (activeRole === 'SUPER_ADMIN' || activeRole === 'PRINCIPAL') {
-      return null; // Admin sees all
+    if (isCollegeWideApprover) {
+      return null; // Sees all departments
     }
-    return (
-      departments.find(d => d.hodFacultyId === currentFaculty?.id)?.id ||
-      user?.departmentId ||
-      currentFaculty?.departmentId ||
-      departments[0]?.id
+    const matchedDept = departments.find(
+      d =>
+        sameId(d.hodFacultyId, user?.id) ||
+        (currentFaculty && sameId(d.hodFacultyId, currentFaculty.id))
     );
-  }, [activeRole, departments, currentFaculty, user]);
+    return (
+      matchedDept?.id ||
+      user?.departmentId ||
+      user?.facultyProfile?.departmentId ||
+      currentFaculty?.departmentId ||
+      null
+    );
+  }, [isCollegeWideApprover, departments, currentFaculty, user]);
 
   const [statusFilter, setStatusFilter] = useState<'PENDING' | 'APPROVED' | 'ALL'>('PENDING');
   const [selectedRequestForReview, setSelectedRequestForReview] = useState<FacultySubjectRequest | null>(null);
 
+  const findRequestTeacher = (req: FacultySubjectRequest) => {
+    return faculty.find(
+      f =>
+        sameId(f.id, req.requestedBy) ||
+        sameId(f.id, req.requestedByFacultyId) ||
+        sameId((f as any).authUserId, req.requestedBy)
+    );
+  };
+
+  const matchesHodDepartmentScope = (req: FacultySubjectRequest): boolean => {
+    if (isCollegeWideApprover || !hodDeptId) return true;
+    if (sameId(req.departmentId, hodDeptId)) return true;
+    const teacher = findRequestTeacher(req);
+    if (teacher?.departmentId && sameId(teacher.departmentId, hodDeptId)) {
+      return true;
+    }
+    return false;
+  };
+
   // Filter requests relevant to this HOD's department
   const relevantRequests = useMemo(() => {
     return facultySubjectRequests.filter(r => {
-      if (hodDeptId && r.departmentId !== hodDeptId) {
-        // Allow cross-department or if user is superadmin/principal
-        if (activeRole !== 'SUPER_ADMIN' && activeRole !== 'PRINCIPAL') {
-          return false;
-        }
-      }
+      if (!matchesHodDepartmentScope(r)) return false;
       if (statusFilter === 'ALL') return true;
       return r.status === statusFilter;
     });
-  }, [facultySubjectRequests, hodDeptId, statusFilter, activeRole]);
+  }, [facultySubjectRequests, hodDeptId, statusFilter, isCollegeWideApprover, faculty]);
 
   const pendingCount = useMemo(() => {
-    return facultySubjectRequests.filter(r => {
-      if (hodDeptId && r.departmentId !== hodDeptId && activeRole !== 'SUPER_ADMIN' && activeRole !== 'PRINCIPAL') {
-        return false;
-      }
-      return r.status === 'PENDING';
-    }).length;
-  }, [facultySubjectRequests, hodDeptId, activeRole]);
+    return facultySubjectRequests.filter(r => matchesHodDepartmentScope(r) && r.status === 'PENDING').length;
+  }, [facultySubjectRequests, hodDeptId, isCollegeWideApprover, faculty]);
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
@@ -113,22 +151,37 @@ export const HodSubjectApprovalsCard: React.FC<HodSubjectApprovalsCardProps> = (
           </div>
         </div>
 
-        {onNavigateToStaff && (
+        <div className="flex items-center gap-2 self-start sm:self-auto">
           <button
-            onClick={onNavigateToStaff}
-            className="text-xs font-bold text-purple-700 hover:text-purple-900 flex items-center gap-1 self-start sm:self-auto"
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={isRefreshing}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+            title="Refresh course requests"
           >
-            <span>Manage Department Faculty</span>
-            <ArrowRight className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
           </button>
-        )}
+
+          {onNavigateToStaff && (
+            <button
+              type="button"
+              onClick={onNavigateToStaff}
+              className="text-xs font-bold text-purple-700 hover:text-purple-900 flex items-center gap-1 cursor-pointer"
+            >
+              <span>Manage Department Faculty</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Tabs */}
       <div className="px-4 pt-2.5 flex items-center gap-2 border-b border-slate-100 text-xs font-bold">
         <button
+          type="button"
           onClick={() => setStatusFilter('PENDING')}
-          className={`pb-2 px-3 border-b-2 transition-all flex items-center gap-1.5 ${
+          className={`pb-2 px-3 border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
             statusFilter === 'PENDING'
               ? 'border-purple-600 text-purple-700'
               : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -139,8 +192,9 @@ export const HodSubjectApprovalsCard: React.FC<HodSubjectApprovalsCardProps> = (
         </button>
 
         <button
+          type="button"
           onClick={() => setStatusFilter('APPROVED')}
-          className={`pb-2 px-3 border-b-2 transition-all flex items-center gap-1.5 ${
+          className={`pb-2 px-3 border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
             statusFilter === 'APPROVED'
               ? 'border-purple-600 text-purple-700'
               : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -151,8 +205,9 @@ export const HodSubjectApprovalsCard: React.FC<HodSubjectApprovalsCardProps> = (
         </button>
 
         <button
+          type="button"
           onClick={() => setStatusFilter('ALL')}
-          className={`pb-2 px-3 border-b-2 transition-all flex items-center gap-1.5 ${
+          className={`pb-2 px-3 border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
             statusFilter === 'ALL'
               ? 'border-purple-600 text-purple-700'
               : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -179,10 +234,8 @@ export const HodSubjectApprovalsCard: React.FC<HodSubjectApprovalsCardProps> = (
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
             {relevantRequests.map(req => {
-              const teacher = faculty.find(
-                f => f.id === req.requestedBy || f.id === req.requestedByFacultyId
-              );
-              const dept = departments.find(d => d.id === req.departmentId);
+              const teacher = findRequestTeacher(req);
+              const dept = departments.find(d => sameId(d.id, req.departmentId));
               const isPending = req.status === 'PENDING';
               const isApproved = req.status === 'APPROVED';
 

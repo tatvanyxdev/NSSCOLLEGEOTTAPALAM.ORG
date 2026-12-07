@@ -1,8 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { CourseType, Course } from '../../types';
 import { Modal, Badge } from '../common/UIComponents';
+import { toValidUuid } from '../../lib/uuidMapping';
 import {
   BookOpen,
   Plus,
@@ -21,6 +22,14 @@ interface TeacherAddSubjectModalProps {
   onClose: () => void;
   onSuccess?: () => void;
 }
+
+const sameId = (a?: string | null, b?: string | null): boolean => {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const ua = toValidUuid(a);
+  const ub = toValidUuid(b);
+  return Boolean(ua && ub && ua === ub);
+};
 
 export const TeacherAddSubjectModal: React.FC<TeacherAddSubjectModalProps> = ({
   isOpen,
@@ -47,14 +56,19 @@ export const TeacherAddSubjectModal: React.FC<TeacherAddSubjectModalProps> = ({
     return (
       faculty.find(
         f =>
-          f.id === user?.id ||
+          sameId(f.id, user?.id) ||
           (f.email && user?.email && f.email.toLowerCase() === user.email.toLowerCase()) ||
           (f.username && user?.name && f.username.toLowerCase() === user.name.toLowerCase())
       ) || null
     );
   }, [faculty, user]);
 
-  const teacherDeptId = currentFaculty?.departmentId || user?.departmentId || departments[0]?.id || '';
+  const teacherDeptId =
+    currentFaculty?.departmentId ||
+    user?.facultyProfile?.departmentId ||
+    user?.departmentId ||
+    departments[0]?.id ||
+    '';
 
   // Form states
   const [courseSelectionMode, setCourseSelectionMode] = useState<'EXISTING' | 'PROVISIONAL'>('EXISTING');
@@ -77,10 +91,17 @@ export const TeacherAddSubjectModal: React.FC<TeacherAddSubjectModalProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successSubmitted, setSuccessSubmitted] = useState(false);
 
+  // Ensure departmentId initializes/syncs to the faculty's actual department when modal opens
+  useEffect(() => {
+    if (isOpen && teacherDeptId && !selectedCourseId) {
+      setDepartmentId(teacherDeptId);
+    }
+  }, [isOpen, teacherDeptId, selectedCourseId]);
+
   // Filter existing courses matching search
   const filteredCourses = useMemo(() => {
     if (!courseSearch.trim()) {
-      return courses.filter(c => c.departmentId === departmentId || !departmentId).slice(0, 10);
+      return courses.filter(c => sameId(c.departmentId, departmentId) || !departmentId).slice(0, 10);
     }
     const q = courseSearch.toLowerCase();
     return courses.filter(
@@ -99,7 +120,7 @@ export const TeacherAddSubjectModal: React.FC<TeacherAddSubjectModalProps> = ({
     if (course.defaultSemester) setSemesterNumber(course.defaultSemester);
 
     // Map category to CourseType
-    const cat = courseCategories.find(c => c.id === course.categoryId);
+    const cat = courseCategories.find(c => sameId(c.id, course.categoryId));
     if (cat) {
       const catCode = cat.code.toUpperCase();
       if (['MAJOR', 'MINOR', 'MDC', 'AEC', 'SEC', 'VAC', 'DSC'].includes(catCode)) {
@@ -136,11 +157,15 @@ export const TeacherAddSubjectModal: React.FC<TeacherAddSubjectModalProps> = ({
       return;
     }
 
-    const teacherId = currentFaculty?.id || user?.id || 'demo-teacher';
+    const teacherId = currentFaculty?.id || user?.id || '';
+    if (!teacherId) {
+      setErrorMessage('Could not verify your faculty profile. Please sign in again.');
+      return;
+    }
 
     // Duplicate check in existing requests
     const isDuplicate = facultySubjectRequests.some(r => {
-      const isMe = r.requestedBy === teacherId || r.requestedByFacultyId === teacherId;
+      const isMe = sameId(r.requestedBy, teacherId) || sameId(r.requestedByFacultyId, teacherId);
       const isPending = r.status === 'PENDING';
       const sameName = r.courseName.trim().toLowerCase() === cleanCourseName.toLowerCase();
       const sameCode =

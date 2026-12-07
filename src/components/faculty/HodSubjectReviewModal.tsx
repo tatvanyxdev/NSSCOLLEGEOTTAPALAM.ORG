@@ -1,8 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { FacultySubjectRequest, CourseType, Course } from '../../types';
 import { Modal, Badge } from '../common/UIComponents';
+import { toValidUuid } from '../../lib/uuidMapping';
 import {
   BookOpen,
   CheckCircle2,
@@ -25,6 +26,14 @@ interface HodSubjectReviewModalProps {
   request: FacultySubjectRequest;
   onSuccess?: () => void;
 }
+
+const sameId = (a?: string | null, b?: string | null): boolean => {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const ua = toValidUuid(a);
+  const ub = toValidUuid(b);
+  return Boolean(ua && ub && ua === ub);
+};
 
 export const HodSubjectReviewModal: React.FC<HodSubjectReviewModalProps> = ({
   isOpen,
@@ -50,14 +59,25 @@ export const HodSubjectReviewModal: React.FC<HodSubjectReviewModalProps> = ({
     return (
       faculty.find(
         f =>
-          f.id === request.requestedBy ||
-          f.id === request.requestedByFacultyId ||
+          sameId(f.id, request.requestedBy) ||
+          sameId(f.id, request.requestedByFacultyId) ||
+          sameId((f as any).authUserId, request.requestedBy) ||
           (f.email && request.requestedBy && f.email.toLowerCase() === request.requestedBy.toLowerCase())
       ) || null
     );
   }, [faculty, request]);
 
-  const requestingDept = departments.find(d => d.id === request.departmentId);
+  const currentHodFaculty = useMemo(() => {
+    return (
+      faculty.find(
+        f =>
+          sameId(f.id, user?.id) ||
+          (f.email && user?.email && f.email.toLowerCase() === user.email.toLowerCase())
+      ) || null
+    );
+  }, [faculty, user]);
+
+  const requestingDept = departments.find(d => sameId(d.id, request.departmentId));
 
   // Approval configuration states
   const [approvalAction, setApprovalAction] = useState<'APPROVE' | 'REJECT' | 'CHANGES'>('APPROVE');
@@ -89,6 +109,31 @@ export const HodSubjectReviewModal: React.FC<HodSubjectReviewModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    const matchedCourse =
+      request.existingCourseId ||
+      courses.find(c => c.courseTitle.toLowerCase() === request.courseName.toLowerCase())?.id ||
+      '';
+    setSelectedCourseId(matchedCourse);
+    setIsProvisionalApproval(request.isProvisional || !request.existingCourseId);
+    if (request.proposedCourseCode) {
+      setConfirmedCourseCode(request.proposedCourseCode);
+    } else {
+      const buf = new Uint32Array(1);
+      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        crypto.getRandomValues(buf);
+      }
+      setConfirmedCourseCode(`TEMP-2026-${1000 + (buf[0] % 9000)}`);
+    }
+    setConfirmedCourseName(request.courseName);
+    setSelectedOfferingId('');
+    setSelectedGroupId(request.existingCourseGroupId || '');
+    setNewGroupName(request.proposedGroupName || `${request.courseName} - Batch A`);
+    setReviewNotes('');
+    setErrorMessage(null);
+    setApprovalAction('APPROVE');
+  }, [request.id]);
+
   // Existing matching courses
   const matchingCourses = useMemo(() => {
     const q = request.courseName.toLowerCase();
@@ -102,20 +147,20 @@ export const HodSubjectReviewModal: React.FC<HodSubjectReviewModalProps> = ({
   // Offerings for chosen course
   const courseOfferingsList = useMemo(() => {
     if (!selectedCourseId) return [];
-    return courseOfferings.filter(o => o.courseId === selectedCourseId);
+    return courseOfferings.filter(o => sameId(o.courseId, selectedCourseId));
   }, [courseOfferings, selectedCourseId]);
 
   // Groups for chosen offering
   const availableGroups = useMemo(() => {
     if (!selectedOfferingId) return [];
-    return courseGroups.filter(g => g.courseOfferingId === selectedOfferingId);
+    return courseGroups.filter(g => sameId(g.courseOfferingId, selectedOfferingId));
   }, [courseGroups, selectedOfferingId]);
 
   const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
 
-    const reviewerId = user?.id || 'hod-faculty';
+    const reviewerId = currentHodFaculty?.id || user?.id || '';
 
     if (approvalAction === 'REJECT' && !reviewNotes.trim()) {
       setErrorMessage('Please provide a reason for rejecting this subject request.');

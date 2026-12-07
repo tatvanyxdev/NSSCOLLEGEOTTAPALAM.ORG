@@ -47,7 +47,17 @@ const COLUMN_ALIASES: Record<string, string[]> = {
   guardian_name: ['parent_name'],
   parent_name: ['guardian_name'],
   guardian_phone: ['parent_phone'],
-  parent_phone: ['guardian_phone']
+  parent_phone: ['guardian_phone'],
+  requested_by: ['faculty_id', 'requested_by_faculty_id'],
+  requested_by_faculty_id: ['faculty_id', 'requested_by'],
+  faculty_id: ['requested_by', 'requested_by_faculty_id'],
+  course_name: ['provisional_course_title'],
+  provisional_course_title: ['course_name'],
+  proposed_course_code: ['provisional_course_code'],
+  provisional_course_code: ['proposed_course_code'],
+  request_notes: ['remarks'],
+  review_notes: ['remarks'],
+  remarks: ['request_notes', 'review_notes']
 };
 
 /**
@@ -68,7 +78,7 @@ export async function resilientInsert<T = any>(
   let currentPayload = { ...payload };
   const triedStripped = new Set<string>();
 
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 24; attempt++) {
     try {
       const query = supabase.from(table).insert([currentPayload]);
       const res = selectSingle ? await query.select().single() : await query.select();
@@ -180,7 +190,7 @@ export async function resilientUpdate(
   let currentPayload = { ...payload };
   const triedStripped = new Set<string>();
 
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 24; attempt++) {
     try {
       if (Object.keys(currentPayload).length === 0) {
         return { success: true, error: null };
@@ -244,7 +254,7 @@ export async function resilientUpsert<T = any>(
   let currentRecords = records.map(r => ({ ...r }));
   const triedStripped = new Set<string>();
 
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 24; attempt++) {
     try {
       const res = await supabase.from(table).upsert(currentRecords, options);
 
