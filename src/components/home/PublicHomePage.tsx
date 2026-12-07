@@ -1,28 +1,31 @@
-import React, { useState, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import { motion, AnimatePresence, useScroll, useSpring } from 'motion/react';
 import { CollegeLogo } from '../common/CollegeLogo';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
-const RoleLoginModal = lazy(() =>
-  import('../auth/RoleLoginModal').then(m => ({ default: m.RoleLoginModal }))
-);
+import { lazyNamed } from '../../lib/lazyLoad';
 import { CursorParallaxProvider } from './SmoothCursorFollower';
 import { HeroSection } from './HeroSection';
 import { CampusPhotoSection } from './CampusPhotoSection';
 import { AcademicExcellenceShowcase } from './AcademicExcellenceShowcase';
 import { StatutoryEthicsCharter } from './StatutoryEthicsCharter';
 import { QuickAccess } from './QuickAccess';
-import { CollegeStats } from './CollegeStats';
-import { AboutSection } from './AboutSection';
-import { AcademicsSection } from './AcademicsSection';
-import { DepartmentsPreview } from './DepartmentsPreview';
-import { CampusFacilities } from './CampusFacilities';
-import { StudentLife } from './StudentLife';
 import { PrincipalSection } from './PrincipalSection';
 import { AnnouncementsPreview } from './AnnouncementsPreview';
-import { ImportantLinks } from './ImportantLinks';
-import { ContactSection } from './ContactSection';
 import { StudentFAQSection } from './StudentFAQSection';
 import { ThemeToggleSwitch, ThemeToggleButton } from '../common/ThemeToggle';
+
+const RoleLoginModal = lazyNamed<{ isOpen: boolean; onClose: () => void }>(
+  () => import('../auth/RoleLoginModal'),
+  'RoleLoginModal'
+);
+const CollegeStats = lazyNamed(() => import('./CollegeStats'), 'CollegeStats');
+const AboutSection = lazyNamed(() => import('./AboutSection'), 'AboutSection');
+const AcademicsSection = lazyNamed(() => import('./AcademicsSection'), 'AcademicsSection');
+const DepartmentsPreview = lazyNamed(() => import('./DepartmentsPreview'), 'DepartmentsPreview');
+const CampusFacilities = lazyNamed(() => import('./CampusFacilities'), 'CampusFacilities');
+const StudentLife = lazyNamed(() => import('./StudentLife'), 'StudentLife');
+const ImportantLinks = lazyNamed(() => import('./ImportantLinks'), 'ImportantLinks');
+const ContactSection = lazyNamed(() => import('./ContactSection'), 'ContactSection');
 import { registerBackHandler } from '../../lib/capacitorBridge';
 import { COLLEGE_INFO, COLLEGE_PHOTO_URL } from '../../config/collegeInfo';
 import {
@@ -481,8 +484,10 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
               onBack={() => navigateTo('home')}
               onLoginClick={handleOpenLogin}
             />
-            <AboutSection />
-            <CollegeStats />
+            <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading section...</div>}>
+              <AboutSection />
+              <CollegeStats />
+            </Suspense>
             <SubPageBottomNav onBack={() => navigateTo('home')} onLoginClick={handleOpenLogin} />
           </div>
         )}
@@ -496,7 +501,9 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
               onBack={() => navigateTo('home')}
               onLoginClick={handleOpenLogin}
             />
-            <AcademicsSection />
+            <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading section...</div>}>
+              <AcademicsSection />
+            </Suspense>
             <SubPageBottomNav onBack={() => navigateTo('home')} onLoginClick={handleOpenLogin} />
           </div>
         )}
@@ -510,7 +517,9 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
               onBack={() => navigateTo('home')}
               onLoginClick={handleOpenLogin}
             />
-            <DepartmentsPreview />
+            <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading section...</div>}>
+              <DepartmentsPreview />
+            </Suspense>
             <SubPageBottomNav onBack={() => navigateTo('home')} onLoginClick={handleOpenLogin} />
           </div>
         )}
@@ -524,7 +533,9 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
               onBack={() => navigateTo('home')}
               onLoginClick={handleOpenLogin}
             />
-            <CampusFacilities />
+            <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading section...</div>}>
+              <CampusFacilities />
+            </Suspense>
             <SubPageBottomNav onBack={() => navigateTo('home')} onLoginClick={handleOpenLogin} />
           </div>
         )}
@@ -538,7 +549,9 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
               onBack={() => navigateTo('home')}
               onLoginClick={handleOpenLogin}
             />
-            <StudentLife />
+            <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading section...</div>}>
+              <StudentLife />
+            </Suspense>
             <SubPageBottomNav onBack={() => navigateTo('home')} onLoginClick={handleOpenLogin} />
           </div>
         )}
@@ -553,7 +566,9 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
               onLoginClick={handleOpenLogin}
             />
             <AnnouncementsPreview onLoginClick={handleOpenLogin} showAll={true} />
-            <ImportantLinks />
+            <Suspense fallback={null}>
+              <ImportantLinks />
+            </Suspense>
             <SubPageBottomNav onBack={() => navigateTo('home')} onLoginClick={handleOpenLogin} />
           </div>
         )}
@@ -567,7 +582,9 @@ const PublicHomePageInner: React.FC<PublicHomePageProps> = ({ onLoginClick }) =>
               onBack={() => navigateTo('home')}
               onLoginClick={handleOpenLogin}
             />
-            <ContactSection />
+            <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Loading section...</div>}>
+              <ContactSection />
+            </Suspense>
             <SubPageBottomNav onBack={() => navigateTo('home')} onLoginClick={handleOpenLogin} />
           </div>
         )}

@@ -22,6 +22,7 @@ import {
   AttendanceSheetExportModal
 } from '../attendance/AttendanceSheetExportModal';
 import { buildAggregatedAttendanceReport } from '../../utils/attendanceAggregation';
+import { toValidUuid } from '../../lib/uuidMapping';
 import {
   exportAttendanceToCsv,
   exportAttendanceToExcelWorkbook,
@@ -97,14 +98,29 @@ export const AttendanceHubView: React.FC = () => {
   const isPrincipal = activeRole === 'PRINCIPAL' || activeRole === 'SUPER_ADMIN';
 
   // Identify current faculty / student
+  const sameId = (a?: string | null, b?: string | null): boolean => {
+    if (!a || !b) return false;
+    const sa = String(a).trim();
+    const sb = String(b).trim();
+    if (!sa || !sb) return false;
+    if (sa.toLowerCase() === sb.toLowerCase()) return true;
+    const ua = toValidUuid(sa);
+    const ub = toValidUuid(sb);
+    return Boolean(ua && ub && ua.toLowerCase() === ub.toLowerCase());
+  };
+
   const currentFaculty = faculty.find(
-    f => f.id === user?.id || (user?.email && f.email?.toLowerCase() === user.email.toLowerCase())
+    f =>
+      sameId(f.id, user?.id) ||
+      sameId(f.id, user?.facultyProfile?.id) ||
+      (user?.email && f.email?.toLowerCase() === user.email.toLowerCase()) ||
+      (f.username && user?.name && f.username.toLowerCase() === user.name.toLowerCase())
   );
   const currentStudent =
     user?.studentProfile ||
     students.find(
       s =>
-        s.id === user?.id ||
+        sameId(s.id, user?.id) ||
         (s.username && user?.name && s.username.toLowerCase() === user.name.toLowerCase()) ||
         (s.universityRegisterNumber && user?.name && s.universityRegisterNumber.toLowerCase() === user.name.toLowerCase()) ||
         (user?.email && s.email.toLowerCase() === user.email.toLowerCase())
@@ -112,12 +128,13 @@ export const AttendanceHubView: React.FC = () => {
 
   const hodDeptId = isHOD
     ? user?.departmentId ||
+      user?.facultyProfile?.departmentId ||
       currentFaculty?.departmentId ||
       departments.find(
-        d => d.hodFacultyId === user?.id || (currentFaculty && d.hodFacultyId === currentFaculty.id)
+        d => sameId(d.hodFacultyId, user?.id) || (currentFaculty && sameId(d.hodFacultyId, currentFaculty.id))
       )?.id
     : undefined;
-  const effectiveFacultyId = currentFaculty?.id || user?.id;
+  const effectiveFacultyId = currentFaculty?.id || user?.facultyProfile?.id || user?.id;
   const tutorCohort =
     getClassTutorCohort(user?.id) ||
     (currentFaculty ? getClassTutorCohort(currentFaculty.id) : null);
@@ -229,10 +246,10 @@ export const AttendanceHubView: React.FC = () => {
       // Teacher scoping
       if (activeRole === 'TEACHER' && effectiveFacultyId) {
         if (
-          session.facultyId !== effectiveFacultyId &&
-          session.substituteFacultyId !== effectiveFacultyId &&
-          session.facultyId !== user?.id &&
-          session.substituteFacultyId !== user?.id
+          !sameId(session.facultyId, effectiveFacultyId) &&
+          !sameId(session.substituteFacultyId, effectiveFacultyId) &&
+          !sameId(session.facultyId, user?.id) &&
+          !sameId(session.substituteFacultyId, user?.id)
         ) {
           return false;
         }

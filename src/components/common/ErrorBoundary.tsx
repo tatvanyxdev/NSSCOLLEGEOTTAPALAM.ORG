@@ -1,5 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { RefreshCw, RotateCcw, ShieldAlert, Home, ChevronDown, ChevronUp } from 'lucide-react';
+import { isDynamicImportError } from '../../lib/lazyLoad';
 
 interface Props {
   children: ReactNode;
@@ -46,6 +47,19 @@ export class ErrorBoundary extends BaseComponent {
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('App Uncaught Error Boundary caught an exception:', error, errorInfo);
+    if (typeof window !== 'undefined' && isDynamicImportError(error)) {
+      try {
+        const lastReload = Number(sessionStorage.getItem('nss_chunk_reload_at') || '0');
+        const now = Date.now();
+        if (!lastReload || now - lastReload > 15000) {
+          sessionStorage.setItem('nss_chunk_reload_at', String(now));
+          window.location.reload();
+          return;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
     this.setState({ errorInfo });
   }
 

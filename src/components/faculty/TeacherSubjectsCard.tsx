@@ -82,9 +82,17 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
       const category = courseCategories.find(cat => sameId(cat.id, course?.categoryId));
       const dept = departments.find(d => sameId(d.id, course?.departmentId));
 
-      const studentCount = studentCourseRegistrations.filter(
-        r => sameId(r.courseGroupId, fa.courseGroupId) && (r.status === 'APPROVED' || r.registrationStatus === 'APPROVED')
-      ).length;
+      const activeStudentIds = new Set<string>();
+      studentCourseRegistrations.forEach(r => {
+        const regStatus = String(r.status || (r as any).registrationStatus || 'REGISTERED').toUpperCase();
+        if (['DROPPED', 'CANCELLED', 'REJECTED'].includes(regStatus)) return;
+        const matchesGroup = fa.courseGroupId ? sameId(r.courseGroupId, fa.courseGroupId) : false;
+        const matchesOfferingFallback = !fa.courseGroupId && fa.courseOfferingId && sameId(r.courseOfferingId, fa.courseOfferingId);
+        if (matchesGroup || matchesOfferingFallback) {
+          activeStudentIds.add(r.studentId);
+        }
+      });
+      const studentCount = activeStudentIds.size;
 
       return {
         assignment: fa,

@@ -1,9 +1,10 @@
-import React, { useState, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { CollegeDataProvider, useCollegeData } from './contexts/CollegeDataContext';
 import { PersonalizedCollegeProvider } from './contexts/PersonalizedCollegeContext';
 import { can } from './config/permissions';
+import { lazyNamed } from './lib/lazyLoad';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
@@ -15,13 +16,6 @@ import { isRoleUnderMaintenance, isAttendanceOnlyLockout, getAffectedRolesSummar
 import { initNativeAppBridge, registerBackHandler, updateNativeStatusBar } from './lib/capacitorBridge';
 import { supabaseHeartbeatService } from './services/supabaseHeartbeatService';
 import { Wrench } from 'lucide-react';
-
-function lazyNamed<P extends object>(
-  loader: () => Promise<Record<string, React.ComponentType<any>>>,
-  exportName: string
-): React.LazyExoticComponent<React.ComponentType<P>> {
-  return lazy(() => loader().then(mod => ({ default: mod[exportName] as React.ComponentType<P> })));
-}
 
 // Heavy Home / Auth / Modal Chunks (loaded strictly on demand)
 const PublicHomePage = lazyNamed<{ onLoginClick?: () => void }>(

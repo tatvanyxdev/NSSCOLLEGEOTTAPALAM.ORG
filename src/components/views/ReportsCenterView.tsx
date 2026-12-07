@@ -18,6 +18,7 @@ import {
   exportAttendanceToExcelWorkbook
 } from '../../utils/attendanceReportExport';
 import { Course, CourseOffering } from '../../types';
+import { toValidUuid } from '../../lib/uuidMapping';
 import {
   AlertTriangle,
   BookOpen,
@@ -71,11 +72,26 @@ export const ReportsCenterView: React.FC = () => {
   const canViewAudit = can(activeRole, 'audit_logs', 'read');
   const canReadCollege = can(activeRole, 'reports', 'read_college');
 
+  const sameId = (a?: string | null, b?: string | null): boolean => {
+    if (!a || !b) return false;
+    const sa = String(a).trim();
+    const sb = String(b).trim();
+    if (!sa || !sb) return false;
+    if (sa.toLowerCase() === sb.toLowerCase()) return true;
+    const ua = toValidUuid(sa);
+    const ub = toValidUuid(sb);
+    return Boolean(ua && ub && ua.toLowerCase() === ub.toLowerCase());
+  };
+
   const currentFaculty = faculty.find(
-    f => f.id === user?.id || (user?.email && f.email?.toLowerCase() === user.email.toLowerCase())
+    f =>
+      sameId(f.id, user?.id) ||
+      sameId(f.id, user?.facultyProfile?.id) ||
+      (user?.email && f.email?.toLowerCase() === user.email.toLowerCase()) ||
+      (f.username && user?.name && f.username.toLowerCase() === user.name.toLowerCase())
   );
-  const hodDeptId = activeRole === 'HOD' ? (user?.departmentId || currentFaculty?.departmentId) : undefined;
-  const teacherScopeId = activeRole === 'TEACHER' ? (currentFaculty?.id || user?.id) : undefined;
+  const hodDeptId = activeRole === 'HOD' ? (user?.departmentId || user?.facultyProfile?.departmentId || currentFaculty?.departmentId) : undefined;
+  const teacherScopeId = activeRole === 'TEACHER' ? (currentFaculty?.id || user?.facultyProfile?.id || user?.id) : undefined;
   const tutorCohort = useMemo(() => {
     if (activeRole !== 'CLASS_TUTOR') return null;
     return getClassTutorCohort(user?.id) || (currentFaculty ? getClassTutorCohort(currentFaculty.id) : null);
@@ -147,12 +163,20 @@ export const ReportsCenterView: React.FC = () => {
         if (selectedSemester !== 'ALL' && off?.semesterNumber && off.semesterNumber !== selectedSemester) return false;
         if (teacherScopeId) {
           const isAssigned = facultyAssignments.some(
-            fa => fa.courseGroupId === g.id && fa.facultyId === teacherScopeId
+            fa => sameId(fa.courseGroupId, g.id) && (sameId(fa.facultyId, teacherScopeId) || sameId(fa.facultyId, user?.id))
+          );
+          const hasTimetableSlot = timetableEntries.some(
+            te => te.isActive !== false && sameId(te.courseGroupId, g.id) && (sameId(te.facultyId, teacherScopeId) || sameId(te.facultyId, user?.id))
           );
           const hasSession = classSessions.some(
-            s => s.courseGroupId === g.id && (s.facultyId === teacherScopeId || s.substituteFacultyId === teacherScopeId)
+            s =>
+              sameId(s.courseGroupId, g.id) &&
+              (sameId(s.facultyId, teacherScopeId) ||
+                sameId(s.substituteFacultyId, teacherScopeId) ||
+                sameId(s.facultyId, user?.id) ||
+                sameId(s.substituteFacultyId, user?.id))
           );
-          if (!isAssigned && !hasSession) return false;
+          if (!isAssigned && !hasTimetableSlot && !hasSession) return false;
         }
         return true;
       })
@@ -165,7 +189,7 @@ export const ReportsCenterView: React.FC = () => {
         };
       })
       .sort((a, b) => a.label.localeCompare(b.label));
-  }, [courseGroups, courseOfferings, courses, selectedDept, selectedSemester, teacherScopeId, facultyAssignments, classSessions]);
+  }, [courseGroups, courseOfferings, courses, selectedDept, selectedSemester, teacherScopeId, user?.id, facultyAssignments, timetableEntries, classSessions]);
 
   const availablePeriods = useMemo(() => {
     if (teacherScopeId) {

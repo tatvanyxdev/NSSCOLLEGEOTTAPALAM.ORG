@@ -15,6 +15,7 @@ import {
   exportAttendanceToCsv,
   exportAttendanceToExcelWorkbook
 } from '../../utils/attendanceReportExport';
+import { toValidUuid } from '../../lib/uuidMapping';
 import {
   Calendar,
   Check,
@@ -115,6 +116,17 @@ export const AttendanceSheetExportModal: React.FC<AttendanceSheetExportModalProp
       .sort((a, b) => a.periodNumber - b.periodNumber);
   }, [scopeMode, facultyId, timetablePeriods, timetableEntries, classSessions]);
 
+  const sameId = (a?: string | null, b?: string | null): boolean => {
+    if (!a || !b) return false;
+    const sa = String(a).trim();
+    const sb = String(b).trim();
+    if (!sa || !sb) return false;
+    if (sa.toLowerCase() === sb.toLowerCase()) return true;
+    const ua = toValidUuid(sa);
+    const ub = toValidUuid(sb);
+    return Boolean(ua && ub && ua.toLowerCase() === ub.toLowerCase());
+  };
+
   const availableCourseGroups = useMemo(() => {
     const offeringMap = new Map<string, CourseOffering>(courseOfferings.map(o => [o.id, o]));
     const courseMap = new Map<string, Course>(courses.map(c => [c.id, c]));
@@ -127,28 +139,29 @@ export const AttendanceSheetExportModal: React.FC<AttendanceSheetExportModalProp
 
         if (scopeMode === 'TEACHER' && facultyId) {
           const isAssigned = facultyAssignments.some(
-            fa => fa.courseGroupId === g.id && fa.facultyId === facultyId
+            fa => fa.isActive !== false && sameId(fa.courseGroupId, g.id) && sameId(fa.facultyId, facultyId)
           );
+          const isCoord = off?.coordinatorFacultyId ? sameId(off.coordinatorFacultyId, facultyId) : false;
           const hasSlot = timetableEntries.some(
-            te => te.isActive !== false && te.courseGroupId === g.id && te.facultyId === facultyId
+            te => te.isActive !== false && sameId(te.courseGroupId, g.id) && sameId(te.facultyId, facultyId)
           );
           const hasSess = classSessions.some(
             s =>
-              s.courseGroupId === g.id &&
-              (s.facultyId === facultyId || s.substituteFacultyId === facultyId)
+              sameId(s.courseGroupId, g.id) &&
+              (sameId(s.facultyId, facultyId) || sameId(s.substituteFacultyId, facultyId))
           );
-          return isAssigned || hasSlot || hasSess;
+          return isAssigned || isCoord || hasSlot || hasSess;
         }
 
         if (scopeMode === 'TUTOR_COHORT' && tutorCohort) {
           const cohortIds = new Set(tutorCohort.cohortStudents.map(s => s.id));
           return studentCourseRegistrations.some(
-            r => r.courseGroupId === g.id && cohortIds.has(r.studentId)
+            r => sameId(r.courseGroupId, g.id) && cohortIds.has(r.studentId)
           );
         }
 
         if (scopeMode === 'HOD' && hodDepartmentId) {
-          return deptId === hodDepartmentId;
+          return sameId(deptId, hodDepartmentId);
         }
 
         return true;

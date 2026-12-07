@@ -28,6 +28,18 @@ import {
   HalfDayPenaltyDetail,
   inferPeriodSession
 } from './dualAttendanceEngine';
+import { toValidUuid } from '../lib/uuidMapping';
+
+const sameAggId = (a?: string | null, b?: string | null): boolean => {
+  if (!a || !b) return false;
+  const sa = String(a).trim();
+  const sb = String(b).trim();
+  if (!sa || !sb) return false;
+  if (sa.toLowerCase() === sb.toLowerCase()) return true;
+  const ua = toValidUuid(sa);
+  const ub = toValidUuid(sb);
+  return Boolean(ua && ub && ua.toLowerCase() === ub.toLowerCase());
+};
 
 export type ReportPeriodMode = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'SEMESTER' | 'CUSTOM';
 
@@ -361,14 +373,14 @@ export function getFacultyAssignedPeriods(
 
   const assignedPeriodIds = new Set<string>();
   timetableEntries.forEach(te => {
-    if (te.isActive !== false && te.facultyId === facultyId && te.periodId) {
+    if (te.isActive !== false && sameAggId(te.facultyId, facultyId) && te.periodId) {
       assignedPeriodIds.add(te.periodId);
     }
   });
   classSessions.forEach(s => {
     if (
       s.status !== 'CANCELLED' &&
-      (s.facultyId === facultyId || s.substituteFacultyId === facultyId) &&
+      (sameAggId(s.facultyId, facultyId) || sameAggId(s.substituteFacultyId, facultyId)) &&
       s.periodId
     ) {
       assignedPeriodIds.add(s.periodId);
@@ -437,11 +449,41 @@ export function buildAggregatedAttendanceReport(input: ComputeReportInput): Aggr
 
   // Identify course groups belonging to faculty scope (if TEACHER role)
   const teacherAllowedGroupIds = facultyScopeId
-    ? new Set(
-        facultyAssignments
-          .filter(fa => fa.facultyId === facultyScopeId)
-          .map(fa => fa.courseGroupId)
-      )
+    ? (() => {
+        const set = new Set<string>();
+        const addGid = (gid?: string | null) => {
+          if (!gid) return;
+          set.add(gid);
+          const norm = toValidUuid(gid);
+          if (norm) set.add(norm);
+        };
+        facultyAssignments.forEach(fa => {
+          if (fa.isActive !== false && sameAggId(fa.facultyId, facultyScopeId)) {
+            addGid(fa.courseGroupId);
+          }
+        });
+        courseOfferings.forEach(o => {
+          if (sameAggId(o.coordinatorFacultyId, facultyScopeId)) {
+            courseGroups.forEach(g => {
+              if (sameAggId(g.courseOfferingId, o.id)) addGid(g.id);
+            });
+          }
+        });
+        timetableEntries.forEach(te => {
+          if (te.isActive !== false && sameAggId(te.facultyId, facultyScopeId)) {
+            addGid(te.courseGroupId);
+          }
+        });
+        uniqueClassSessions.forEach(s => {
+          if (
+            s.status !== 'CANCELLED' &&
+            (sameAggId(s.facultyId, facultyScopeId) || sameAggId(s.substituteFacultyId, facultyScopeId))
+          ) {
+            addGid(s.courseGroupId);
+          }
+        });
+        return set;
+      })()
     : null;
 
   const uniqueClassSessions = deduplicateClassSessions(classSessions);
@@ -467,7 +509,7 @@ export function buildAggregatedAttendanceReport(input: ComputeReportInput): Aggr
 
   // Helper: determine if a course group matches academic filters
   const doesGroupMatchScope = (groupId: string): boolean => {
-    if (courseGroupId !== 'ALL' && groupId !== courseGroupId) return false;
+    if (courseGroupId !== 'ALL' && !sameAggId(groupId, courseGroupId)) return false;
     const grp = groupMap.get(groupId);
     const off = grp ? offeringMap.get(grp.courseOfferingId) : undefined;
     const crs = off ? courseMap.get(off.courseId) : undefined;
@@ -475,17 +517,24 @@ export function buildAggregatedAttendanceReport(input: ComputeReportInput): Aggr
     const effSem = off?.semesterNumber;
 
     if (!cohortStudentIdSet) {
-      if (departmentId !== 'ALL' && effDept && effDept !== departmentId) return false;
+      if (departmentId !== 'ALL' && effDept && !sameAggId(effDept, departmentId)) return false;
       if (semesterNumber !== 'ALL' && effSem && effSem !== semesterNumber) return false;
     }
 
     if (teacherAllowedGroupIds) {
+      const normGid = toValidUuid(groupId);
       const teachesSession = uniqueClassSessions.some(
         s =>
-          s.courseGroupId === groupId &&
-          (s.facultyId === facultyScopeId || s.substituteFacultyId === facultyScopeId)
+          sameAggId(s.courseGroupId, groupId) &&
+          (sameAggId(s.facultyId, facultyScopeId) || sameAggId(s.substituteFacultyId, facultyScopeId))
       );
-      if (!teacherAllowedGroupIds.has(groupId) && !teachesSession) return false;
+      if (
+        !teacherAllowedGroupIds.has(groupId) &&
+        !(normGid && teacherAllowedGroupIds.has(normGid)) &&
+        !teachesSession
+      ) {
+        return false;
+      }
     }
     return true;
   };
@@ -498,16 +547,16 @@ export function buildAggregatedAttendanceReport(input: ComputeReportInput): Aggr
       if (pObj?.isBreak || pObj?.periodNumber === 0) return false;
       if (!s.attendanceSubmitted && s.status !== 'CONDUCTED' && s.status !== 'COMPLETED') return false;
       if (!isDateInWindow(s.date, dateWindow.startDate, dateWindow.endDate)) return false;
-      if (activePeriodId && s.periodId !== activePeriodId) return false;
+      if (activePeriodId && !sameAggId(s.periodId, activePeriodId)) return false;
 
       if (facultyScopeId) {
         const matchesSessionActor =
-          s.facultyId === facultyScopeId || s.substituteFacultyId === facultyScopeId;
+          sameAggId(s.facultyId, facultyScopeId) || sameAggId(s.substituteFacultyId, facultyScopeId);
         if (strictFacultyOnly) {
           const matchesMyTimetableSlot =
             Boolean(s.timetableEntryId) &&
             timetableEntries.some(
-              te => te.id === s.timetableEntryId && te.facultyId === facultyScopeId
+              te => sameAggId(te.id, s.timetableEntryId) && sameAggId(te.facultyId, facultyScopeId)
             );
           if (!matchesSessionActor && !matchesMyTimetableSlot) return false;
         } else if (!matchesSessionActor && !teacherAllowedGroupIds?.has(s.courseGroupId)) {

@@ -20,6 +20,7 @@ import {
   formatDobForDisplay
 } from '../../utils/credentialValidation';
 import { findDuplicateStudent } from '../../utils/studentDuplicateCheck';
+import { toValidUuid } from '../../lib/uuidMapping';
 import {
   Users,
   Plus,
@@ -60,6 +61,8 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
     programmes,
     admissionBatches,
     faculty,
+    facultyAssignments,
+    courseOfferings,
     courseGroups,
     timetableEntries,
     classSessions,
@@ -74,17 +77,33 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
 
   const { activeRole, user, adminResetUserPassword } = useAuth();
   const isStudent = activeRole === 'STUDENT';
+
+  const sameId = (a?: string | null, b?: string | null): boolean => {
+    if (!a || !b) return false;
+    const sa = String(a).trim();
+    const sb = String(b).trim();
+    if (!sa || !sb) return false;
+    if (sa.toLowerCase() === sb.toLowerCase()) return true;
+    const ua = toValidUuid(sa);
+    const ub = toValidUuid(sb);
+    return Boolean(ua && ub && ua.toLowerCase() === ub.toLowerCase());
+  };
+
   const currentFaculty = faculty.find(
-    f => f.id === user?.id || (user?.email && f.email?.toLowerCase() === user.email.toLowerCase())
+    f =>
+      sameId(f.id, user?.id) ||
+      sameId(f.id, user?.facultyProfile?.id) ||
+      (user?.email && f.email && f.email.toLowerCase() === user.email.toLowerCase()) ||
+      (f.username && user?.name && f.username.toLowerCase() === user.name.toLowerCase())
   );
-  const hodDeptId =
-    activeRole === 'HOD'
-      ? user?.departmentId ||
-        currentFaculty?.departmentId ||
-        departments.find(
-          d => d.hodFacultyId === user?.id || (currentFaculty && d.hodFacultyId === currentFaculty.id)
-        )?.id
-      : undefined;
+  const facultyDeptId =
+    user?.departmentId ||
+    user?.facultyProfile?.departmentId ||
+    currentFaculty?.departmentId ||
+    departments.find(
+      d => d.hodFacultyId && (sameId(d.hodFacultyId, user?.id) || (currentFaculty && sameId(d.hodFacultyId, currentFaculty.id)))
+    )?.id;
+  const hodDeptId = activeRole === 'HOD' ? facultyDeptId : undefined;
 
   // CRITICAL: If the logged in user is a student, strictly isolate them to their individual profile!
   if (isStudent) {
@@ -177,41 +196,149 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
 
   // Compute assigned student IDs for scoped teaching roles
   const isAssignedFacultyScoped = ['TEACHER', 'CLASS_TUTOR', 'COURSE_COORDINATOR'].includes(activeRole);
-  const assignedStudentIds = React.useMemo(() => {
-    if (!isAssignedFacultyScoped) return null;
-    const actorIds = new Set([user?.id, currentFaculty?.id].filter(Boolean) as string[]);
+  const facultyRosterScope = React.useMemo<{
+    mode: 'ASSIGNED' | 'DEPARTMENT' | 'ALL_ONBOARDED';
+    allowedIds: Set<string> | null;
+  }>(() => {
+    if (!isAssignedFacultyScoped) {
+      return { mode: 'ALL_ONBOARDED', allowedIds: null };
+    }
+
+    const actorIdList = [user?.id, user?.facultyProfile?.id, currentFaculty?.id].filter(Boolean) as string[];
+    const actorIds = new Set<string>();
+    actorIdList.forEach(id => {
+      actorIds.add(id.toLowerCase());
+      const norm = toValidUuid(id);
+      if (norm) actorIds.add(norm.toLowerCase());
+    });
+    const actorHas = (id?: string | null): boolean => {
+      if (!id) return false;
+      const lower = String(id).trim().toLowerCase();
+      if (actorIds.has(lower)) return true;
+      const norm = toValidUuid(id);
+      return Boolean(norm && actorIds.has(norm.toLowerCase()));
+    };
+
     const groupIds = new Set<string>();
-    courseGroups.forEach(g => {
-      if (g.facultyId && actorIds.has(g.facultyId)) groupIds.add(g.id);
-    });
-    timetableEntries.forEach(te => {
-      if (te.facultyId && actorIds.has(te.facultyId) && te.courseGroupId) groupIds.add(te.courseGroupId);
-    });
-    classSessions.forEach(cs => {
-      if (
-        (cs.facultyId && actorIds.has(cs.facultyId)) ||
-        (cs.substituteFacultyId && actorIds.has(cs.substituteFacultyId))
-      ) {
-        if (cs.courseGroupId) groupIds.add(cs.courseGroupId);
+    const offeringIds = new Set<string>();
+    const addGroup = (gid?: string | null) => {
+      if (!gid) return;
+      groupIds.add(String(gid).toLowerCase());
+      const norm = toValidUuid(gid);
+      if (norm) groupIds.add(norm.toLowerCase());
+    };
+    const addOffering = (oid?: string | null) => {
+      if (!oid) return;
+      offeringIds.add(String(oid).toLowerCase());
+      const norm = toValidUuid(oid);
+      if (norm) offeringIds.add(norm.toLowerCase());
+    };
+
+    facultyAssignments.forEach(fa => {
+      if (fa.isActive === false) return;
+      if (actorHas(fa.facultyId)) {
+        addGroup(fa.courseGroupId);
+        addOffering(fa.courseOfferingId);
       }
     });
+
+    courseGroups.forEach(g => {
+      if (actorHas(g.facultyId)) {
+        addGroup(g.id);
+        addOffering(g.courseOfferingId);
+      }
+    });
+
+    courseOfferings.forEach(o => {
+      if (actorHas(o.coordinatorFacultyId)) {
+        addOffering(o.id);
+        courseGroups.forEach(g => {
+          if (sameId(g.courseOfferingId, o.id)) addGroup(g.id);
+        });
+      }
+    });
+
+    timetableEntries.forEach(te => {
+      if (te.isActive === false) return;
+      if (actorHas(te.facultyId)) {
+        addGroup(te.courseGroupId);
+        addOffering(te.courseOfferingId);
+      }
+    });
+
+    classSessions.forEach(cs => {
+      if (cs.status === 'CANCELLED') return;
+      if (actorHas(cs.facultyId) || actorHas(cs.substituteFacultyId)) {
+        addGroup(cs.courseGroupId);
+        addOffering(cs.courseOfferingId);
+      }
+    });
+
+    const matchesGroupOrOffering = (gid?: string | null, oid?: string | null): boolean => {
+      if (gid) {
+        const gl = String(gid).toLowerCase();
+        const gn = toValidUuid(gid)?.toLowerCase();
+        if (groupIds.has(gl) || (gn && groupIds.has(gn))) return true;
+      }
+      if (oid) {
+        const ol = String(oid).toLowerCase();
+        const on = toValidUuid(oid)?.toLowerCase();
+        if (offeringIds.has(ol) || (on && offeringIds.has(on))) return true;
+      }
+      return false;
+    };
+
     const allowed = new Set<string>();
     studentCourseRegistrations.forEach(reg => {
-      if (groupIds.has(reg.courseGroupId)) allowed.add(reg.studentId);
+      const regStatus = String(reg.status || (reg as any).registrationStatus || 'REGISTERED').toUpperCase();
+      if (['DROPPED', 'CANCELLED', 'REJECTED'].includes(regStatus)) return;
+      if (matchesGroupOrOffering(reg.courseGroupId, reg.courseOfferingId)) {
+        allowed.add(reg.studentId);
+        const normStu = toValidUuid(reg.studentId);
+        if (normStu) allowed.add(normStu);
+      }
     });
+
     const cohort = getClassTutorCohort(user?.id) || (currentFaculty ? getClassTutorCohort(currentFaculty.id) : null);
-    cohort?.cohortStudents?.forEach(s => allowed.add(s.id));
-    return allowed;
+    cohort?.cohortStudents?.forEach(s => {
+      allowed.add(s.id);
+      const normStu = toValidUuid(s.id);
+      if (normStu) allowed.add(normStu);
+    });
+
+    if (allowed.size > 0) {
+      return { mode: 'ASSIGNED', allowedIds: allowed };
+    }
+
+    if (facultyDeptId) {
+      const deptStudentIds = new Set<string>();
+      students.forEach(s => {
+        if (sameId(s.homeDepartmentId, facultyDeptId)) {
+          deptStudentIds.add(s.id);
+        }
+      });
+      if (deptStudentIds.size > 0) {
+        return { mode: 'DEPARTMENT', allowedIds: deptStudentIds };
+      }
+    }
+
+    return { mode: 'ALL_ONBOARDED', allowedIds: null };
   }, [
     isAssignedFacultyScoped,
     user?.id,
+    user?.facultyProfile?.id,
     currentFaculty,
+    facultyDeptId,
+    facultyAssignments,
+    courseOfferings,
     courseGroups,
     timetableEntries,
     classSessions,
     studentCourseRegistrations,
-    getClassTutorCohort
+    getClassTutorCohort,
+    students
   ]);
+  const assignedStudentIds = facultyRosterScope.allowedIds;
 
   const deptMap = useMemo(() => new Map<string, Department>(departments.map(d => [d.id, d])), [departments]);
   const progMap = useMemo(() => new Map<string, Programme>(programmes.map(p => [p.id, p])), [programmes]);
@@ -221,24 +348,27 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
     const q = deferredSearchQuery.toLowerCase().trim();
     const filtered = students.filter(s => {
       if (activeRole === 'HOD') {
-        if (!hodDeptId || s.homeDepartmentId !== hodDeptId) return false;
+        if (!hodDeptId || !sameId(s.homeDepartmentId, hodDeptId)) return false;
       } else if (isAssignedFacultyScoped && assignedStudentIds) {
-        if (!assignedStudentIds.has(s.id)) return false;
+        const normId = toValidUuid(s.id);
+        if (!assignedStudentIds.has(s.id) && !(normId && assignedStudentIds.has(normId))) {
+          return false;
+        }
       }
 
       const year = s.yearOfStudy || Math.ceil((s.currentSemester || 1) / 2);
-      const matchesDept = filterDept === 'ALL' || s.homeDepartmentId === filterDept;
+      const matchesDept = filterDept === 'ALL' || sameId(s.homeDepartmentId, filterDept);
       const matchesYear = filterYear === 'ALL' || String(year) === filterYear;
-      const matchesSem = filterSem === 'ALL' || s.currentSemester.toString() === filterSem;
+      const matchesSem = filterSem === 'ALL' || String(s.currentSemester || 1) === filterSem;
       const matchesSearch =
         !q ||
-        s.fullName.toLowerCase().includes(q) ||
-        s.rollNumber.toLowerCase().includes(q) ||
-        s.admissionNumber.toLowerCase().includes(q) ||
-        (s.universityRegisterNumber && s.universityRegisterNumber.toLowerCase().includes(q)) ||
-        (s.mobileNumber && s.mobileNumber.toLowerCase().includes(q)) ||
-        (canViewPortalCredentials && s.username && s.username.toLowerCase().includes(q)) ||
-        s.email.toLowerCase().includes(q);
+        (s.fullName || '').toLowerCase().includes(q) ||
+        (s.rollNumber || '').toLowerCase().includes(q) ||
+        (s.admissionNumber || '').toLowerCase().includes(q) ||
+        (s.universityRegisterNumber || '').toLowerCase().includes(q) ||
+        (s.mobileNumber || '').toLowerCase().includes(q) ||
+        (canViewPortalCredentials && (s.username || '').toLowerCase().includes(q)) ||
+        (s.email || '').toLowerCase().includes(q);
 
       return matchesDept && matchesYear && matchesSem && matchesSearch;
     });
@@ -254,18 +384,18 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
           cmp = getDeptName(a).localeCompare(getDeptName(b), undefined, { sensitivity: 'base' });
           if (cmp === 0) cmp = getYear(a) - getYear(b);
           if (cmp === 0) cmp = (a.currentSemester || 1) - (b.currentSemester || 1);
-          if (cmp === 0) cmp = a.fullName.localeCompare(b.fullName, undefined, { sensitivity: 'base' });
+          if (cmp === 0) cmp = (a.fullName || '').localeCompare(b.fullName || '', undefined, { sensitivity: 'base' });
           break;
         case 'classYear':
           cmp = getYear(a) - getYear(b);
           if (cmp === 0) cmp = (a.currentSemester || 1) - (b.currentSemester || 1);
           if (cmp === 0) cmp = getDeptName(a).localeCompare(getDeptName(b), undefined, { sensitivity: 'base' });
-          if (cmp === 0) cmp = a.fullName.localeCompare(b.fullName, undefined, { sensitivity: 'base' });
+          if (cmp === 0) cmp = (a.fullName || '').localeCompare(b.fullName || '', undefined, { sensitivity: 'base' });
           break;
         case 'semester':
           cmp = (a.currentSemester || 1) - (b.currentSemester || 1);
           if (cmp === 0) cmp = getDeptName(a).localeCompare(getDeptName(b), undefined, { sensitivity: 'base' });
-          if (cmp === 0) cmp = a.fullName.localeCompare(b.fullName, undefined, { sensitivity: 'base' });
+          if (cmp === 0) cmp = (a.fullName || '').localeCompare(b.fullName || '', undefined, { sensitivity: 'base' });
           break;
         case 'rollNumber':
           cmp = (a.rollNumber || '').localeCompare(b.rollNumber || '', undefined, { numeric: true, sensitivity: 'base' });
@@ -279,7 +409,7 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
           break;
         case 'name':
         default:
-          cmp = a.fullName.localeCompare(b.fullName, undefined, { sensitivity: 'base' });
+          cmp = (a.fullName || '').localeCompare(b.fullName || '', undefined, { sensitivity: 'base' });
           break;
       }
       return cmp * factor;
@@ -721,6 +851,23 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
         <OnboardedStudentsDirectoryView embedded={true} />
       ) : (
         <>
+      {isAssignedFacultyScoped && facultyRosterScope.mode !== 'ASSIGNED' && (
+        <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-900">
+          <span>
+            {facultyRosterScope.mode === 'DEPARTMENT'
+              ? 'No student course allocations are linked to your subjects yet — showing students from your department.'
+              : 'No course or department student allocations matched yet — showing all onboarded college students.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setRosterTab('FULL_ONBOARDED')}
+            className="font-semibold text-indigo-700 hover:text-indigo-900 underline underline-offset-2"
+          >
+            Open Full Onboarded Directory
+          </button>
+        </div>
+      )}
+
       {/* Filter Toolbar */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
@@ -856,9 +1003,18 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
                 <tr>
                   <td
                     colSpan={(canDelete ? 1 : 0) + (canViewPortalCredentials ? 1 : 0) + 6}
-                    className="py-10 text-center text-slate-400"
+                    className="py-10 text-center text-slate-500 space-y-2"
                   >
-                    No student records found matching the filter criteria.
+                    <p>No student records found matching the filter criteria.</p>
+                    {students.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setRosterTab('FULL_ONBOARDED')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors"
+                      >
+                        View Full Onboarded List ({students.length})
+                      </button>
+                    )}
                   </td>
                 </tr>
               ) : (

@@ -17,13 +17,24 @@ const toIsoDateOrNull = (raw?: string): string | null => {
 export const studentService = {
   async getStudents(): Promise<{ data: Student[] | null; error: Error | null }> {
     try {
-      const { data, error } = await supabase
-        .from('students')
-        .select('*')
-        .order('roll_number');
+      const PAGE_SIZE = 1000;
+      const allRows: any[] = [];
+      let from = 0;
+      while (true) {
+        const { data, error } = await supabase
+          .from('students')
+          .select('*')
+          .order('roll_number', { ascending: true, nullsFirst: false })
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
 
-      if (error) throw error;
-      return { data: (data || []).map(mapStudentFromDb), error: null };
+        if (error) throw error;
+        const batch = data || [];
+        allRows.push(...batch);
+        if (batch.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+      }
+      return { data: allRows.map(mapStudentFromDb), error: null };
     } catch (err: any) {
       console.warn('Supabase studentService.getStudents fallback:', err?.message || err);
       return { data: null, error: err };
@@ -32,9 +43,22 @@ export const studentService = {
 
   async getRegistrations(): Promise<{ data: StudentCourseRegistration[] | null; error: Error | null }> {
     try {
-      const { data, error } = await supabase.from('student_course_registrations').select('*');
-      if (error) throw error;
-      return { data: (data || []).map(mapStudentRegistrationFromDb), error: null };
+      const PAGE_SIZE = 1000;
+      const allRows: any[] = [];
+      let from = 0;
+      while (true) {
+        const { data, error } = await supabase
+          .from('student_course_registrations')
+          .select('*')
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        if (error) throw error;
+        const batch = data || [];
+        allRows.push(...batch);
+        if (batch.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+      }
+      return { data: allRows.map(mapStudentRegistrationFromDb), error: null };
     } catch (err: any) {
       console.warn('Supabase studentService.getRegistrations fallback:', err?.message || err);
       return { data: null, error: err };

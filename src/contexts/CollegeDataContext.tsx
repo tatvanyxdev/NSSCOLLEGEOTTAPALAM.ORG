@@ -1830,17 +1830,28 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     });
   };
 
+  const sameEntityId = (a?: string | null, b?: string | null): boolean => {
+    if (!a || !b) return false;
+    const sa = String(a).trim();
+    const sb = String(b).trim();
+    if (!sa || !sb) return false;
+    if (sa.toLowerCase() === sb.toLowerCase()) return true;
+    const ua = toValidUuid(sa);
+    const ub = toValidUuid(sb);
+    return Boolean(ua && ub && ua.toLowerCase() === ub.toLowerCase());
+  };
+
   const resolveActorContext = () => {
     const matchedFac = faculty.find(
       f =>
-        f.id === user?.id ||
-        f.id === user?.facultyProfile?.id ||
+        sameEntityId(f.id, user?.id) ||
+        sameEntityId(f.id, user?.facultyProfile?.id) ||
         (user?.email && f.email && f.email.toLowerCase() === user.email.toLowerCase()) ||
         (f.username && user?.name && f.username.toLowerCase() === user.name.toLowerCase())
     );
     const effectiveFacultyId = matchedFac?.id || user?.facultyProfile?.id || user?.id || '';
     const hodOwnedDeptId = departments.find(
-      d => d.hodFacultyId && (d.hodFacultyId === effectiveFacultyId || d.hodFacultyId === user?.id)
+      d => d.hodFacultyId && (sameEntityId(d.hodFacultyId, effectiveFacultyId) || sameEntityId(d.hodFacultyId, user?.id))
     )?.id;
     const effectiveDepartmentId =
       user?.departmentId ||
@@ -3743,22 +3754,22 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const results: any[] = [];
 
     for (const entry of entriesForDay) {
-      const override = overridesForDate.find(o => o.timetableEntryId === entry.id);
+      const override = overridesForDate.find(o => sameEntityId(o.timetableEntryId, entry.id));
       const isCancelled = override?.overrideType === 'CANCELLED_CLASS';
       const effectivePeriodId = override?.newPeriodId || entry.periodId;
-      const period = timetablePeriods.find(p => p.id === effectivePeriodId);
-      const courseOffering = courseOfferings.find(o => o.id === entry.courseOfferingId);
-      const course = courses.find(c => c.id === courseOffering?.courseId);
-      const courseGroup = courseGroups.find(g => g.id === entry.courseGroupId);
-      const category = courseCategories.find(cat => cat.id === courseOffering?.courseCategoryId);
+      const period = timetablePeriods.find(p => sameEntityId(p.id, effectivePeriodId));
+      const courseOffering = courseOfferings.find(o => sameEntityId(o.id, entry.courseOfferingId));
+      const course = courses.find(c => sameEntityId(c.id, courseOffering?.courseId));
+      const courseGroup = courseGroups.find(g => sameEntityId(g.id, entry.courseGroupId));
+      const category = courseCategories.find(cat => sameEntityId(cat.id, courseOffering?.courseCategoryId));
 
-      const scheduledFaculty = faculty.find(f => f.id === entry.facultyId);
+      const scheduledFaculty = faculty.find(f => sameEntityId(f.id, entry.facultyId));
       const subFacultyId = override?.substituteFacultyId;
-      const substituteFaculty = subFacultyId ? faculty.find(f => f.id === subFacultyId) : undefined;
+      const substituteFaculty = subFacultyId ? faculty.find(f => sameEntityId(f.id, subFacultyId)) : undefined;
       const effectiveFaculty = substituteFaculty || scheduledFaculty;
 
       const existingSession = classSessions.find(
-        s => (s.timetableEntryId === entry.id || s.id === entry.id) && s.date === dateStr
+        s => (sameEntityId(s.timetableEntryId, entry.id) || sameEntityId(s.id, entry.id)) && s.date === dateStr
       );
 
       const isConducted = existingSession?.attendanceSubmitted === true;
@@ -3773,13 +3784,13 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         statusBadge = 'PENDING';
       }
 
-      if (filterDepartmentId && filterDepartmentId !== 'ALL' && courseOffering?.departmentId !== filterDepartmentId) {
+      if (filterDepartmentId && filterDepartmentId !== 'ALL' && !sameEntityId(courseOffering?.departmentId, filterDepartmentId)) {
         continue;
       }
 
       if (filterFacultyId) {
-        const matchesScheduled = entry.facultyId === filterFacultyId;
-        const matchesSubstitute = subFacultyId === filterFacultyId || existingSession?.substituteFacultyId === filterFacultyId;
+        const matchesScheduled = sameEntityId(entry.facultyId, filterFacultyId);
+        const matchesSubstitute = sameEntityId(subFacultyId, filterFacultyId) || sameEntityId(existingSession?.substituteFacultyId, filterFacultyId);
         if (!matchesScheduled && !matchesSubstitute) {
           continue;
         }
@@ -3811,17 +3822,17 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       s => s.date === dateStr && (s.sessionSource === 'EXTRA' || s.sessionType === 'EXTRA')
     );
     for (const extraSess of extraSessions) {
-      const period = timetablePeriods.find(p => p.id === extraSess.periodId);
-      const courseOffering = courseOfferings.find(o => o.id === extraSess.courseOfferingId);
-      const course = courses.find(c => c.id === courseOffering?.courseId);
-      const courseGroup = courseGroups.find(g => g.id === extraSess.courseGroupId);
-      const category = courseCategories.find(cat => cat.id === courseOffering?.courseCategoryId);
-      const effectiveFaculty = faculty.find(f => f.id === extraSess.facultyId);
+      const period = timetablePeriods.find(p => sameEntityId(p.id, extraSess.periodId));
+      const courseOffering = courseOfferings.find(o => sameEntityId(o.id, extraSess.courseOfferingId));
+      const course = courses.find(c => sameEntityId(c.id, courseOffering?.courseId));
+      const courseGroup = courseGroups.find(g => sameEntityId(g.id, extraSess.courseGroupId));
+      const category = courseCategories.find(cat => sameEntityId(cat.id, courseOffering?.courseCategoryId));
+      const effectiveFaculty = faculty.find(f => sameEntityId(f.id, extraSess.facultyId));
 
-      if (filterDepartmentId && filterDepartmentId !== 'ALL' && courseOffering?.departmentId !== filterDepartmentId) {
+      if (filterDepartmentId && filterDepartmentId !== 'ALL' && !sameEntityId(courseOffering?.departmentId, filterDepartmentId)) {
         continue;
       }
-      if (filterFacultyId && extraSess.facultyId !== filterFacultyId && extraSess.substituteFacultyId !== filterFacultyId) {
+      if (filterFacultyId && !sameEntityId(extraSess.facultyId, filterFacultyId) && !sameEntityId(extraSess.substituteFacultyId, filterFacultyId)) {
         continue;
       }
 
@@ -4024,38 +4035,56 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const targetFacId = facultyId || user?.id;
     if (!targetFacId) return null;
 
-    const assignment = classTutorAssignments.find(
-      a => (a.facultyId === targetFacId || a.id === targetFacId) && a.isActive !== false
-    ) || (user?.activeRole === 'CLASS_TUTOR' ? classTutorAssignments[0] : undefined);
+    const matchedFac = faculty.find(
+      f =>
+        sameEntityId(f.id, targetFacId) ||
+        sameEntityId(f.id, user?.id) ||
+        sameEntityId(f.id, user?.facultyProfile?.id) ||
+        (user?.email && f.email && f.email.toLowerCase() === user.email.toLowerCase())
+    );
+    const candidateFacIds = [targetFacId, matchedFac?.id, user?.facultyProfile?.id, user?.id].filter(Boolean) as string[];
+
+    const assignment =
+      classTutorAssignments.find(
+        a => a.isActive !== false && candidateFacIds.some(cid => sameEntityId(a.facultyId, cid) || sameEntityId(a.id, cid))
+      ) ||
+      (user?.activeRole === 'CLASS_TUTOR'
+        ? classTutorAssignments.find(a => a.isActive !== false) || classTutorAssignments[0]
+        : undefined);
 
     if (!assignment) {
-      const fac = faculty.find(f => f.id === targetFacId);
-      const deptProg = programmes.find(p => p.departmentId === fac?.departmentId);
+      if (user?.activeRole !== 'CLASS_TUTOR') return null;
+      const facDeptId = matchedFac?.departmentId || user?.departmentId || user?.facultyProfile?.departmentId;
+      const deptProg = programmes.find(p => sameEntityId(p.departmentId, facDeptId));
       if (deptProg) {
-        const cohortStudents = students.filter(s => s.programmeId === deptProg.id);
-        const dept = departments.find(d => d.id === deptProg.departmentId);
+        let cohortStudents = students.filter(s => sameEntityId(s.programmeId, deptProg.id));
+        if (cohortStudents.length === 0 && facDeptId) {
+          cohortStudents = students.filter(s => sameEntityId(s.homeDepartmentId, facDeptId));
+        }
+        const dept = departments.find(d => sameEntityId(d.id, deptProg.departmentId));
         return {
           programme: deptProg,
           department: dept,
-          batchName: '2026-2030',
+          batchName: cohortStudents[0]?.admissionBatch || '2026-2030',
           cohortStudents
         };
       }
       return null;
     }
 
-    const prog = programmes.find(p => p.id === assignment.programmeId);
-    const dept = departments.find(d => d.id === (assignment.departmentId || prog?.departmentId));
+    const prog = programmes.find(p => sameEntityId(p.id, assignment.programmeId));
+    const dept = departments.find(d => sameEntityId(d.id, assignment.departmentId || prog?.departmentId));
     const cohortStudents = students.filter(
-      s => s.programmeId === assignment.programmeId &&
-           (!assignment.batchName || s.admissionBatch === assignment.batchName || !s.admissionBatch)
+      s =>
+        sameEntityId(s.programmeId, assignment.programmeId) &&
+        (!assignment.batchName || !s.admissionBatch || s.admissionBatch.trim() === assignment.batchName.trim())
     );
 
     return {
       assignment,
       programme: prog,
       department: dept,
-      batchName: assignment.batchName || '2026-2030',
+      batchName: assignment.batchName || cohortStudents[0]?.admissionBatch || '2026-2030',
       cohortStudents
     };
   };
@@ -4433,10 +4462,18 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const registrationsByCourseGroupMap = useMemo(() => {
     const map = new Map<string, StudentCourseRegistration[]>();
+    const addKey = (key: string | undefined, reg: StudentCourseRegistration) => {
+      if (!key) return;
+      const arr = map.get(key);
+      if (arr) arr.push(reg);
+      else map.set(key, [reg]);
+    };
     studentCourseRegistrations.forEach(r => {
-      const arr = map.get(r.courseGroupId);
-      if (arr) arr.push(r);
-      else map.set(r.courseGroupId, [r]);
+      const regStatus = String(r.status || (r as any).registrationStatus || 'REGISTERED').toUpperCase();
+      if (['DROPPED', 'CANCELLED', 'REJECTED'].includes(regStatus)) return;
+      addKey(r.courseGroupId, r);
+      const norm = toValidUuid(r.courseGroupId);
+      if (norm && norm !== r.courseGroupId) addKey(norm, r);
     });
     return map;
   }, [studentCourseRegistrations]);
@@ -4489,20 +4526,45 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
   // Helper: Retrieve all registered students for a Course Group (demonstrating cross-major cohort)
   const getCourseGroupRegisteredStudents = useCallback(
     (courseGroupId: string) => {
-      const regs = registrationsByCourseGroupMap.get(courseGroupId) || [];
-      return regs
-        .map(reg => {
-          const student = dualAttendanceLookupIndex.studentMap.get(reg.studentId);
-          if (!student) return null;
-          const category = dualAttendanceLookupIndex.categoryMap.get(reg.courseCategoryId);
-          return {
-            ...student,
-            registrationCategory: category
-          };
-        })
-        .filter((s): s is NonNullable<typeof s> => s !== null);
+      const normGroupId = toValidUuid(courseGroupId);
+      let regs =
+        registrationsByCourseGroupMap.get(courseGroupId) ||
+        (normGroupId ? registrationsByCourseGroupMap.get(normGroupId) : undefined) ||
+        [];
+
+      if (regs.length === 0) {
+        const grp =
+          dualAttendanceLookupIndex.groupMap.get(courseGroupId) ||
+          courseGroups.find(g => sameEntityId(g.id, courseGroupId));
+        if (grp?.courseOfferingId) {
+          regs = studentCourseRegistrations.filter(r => {
+            const regStatus = String(r.status || (r as any).registrationStatus || 'REGISTERED').toUpperCase();
+            if (['DROPPED', 'CANCELLED', 'REJECTED'].includes(regStatus)) return false;
+            return (
+              sameEntityId(r.courseOfferingId, grp.courseOfferingId) &&
+              (!r.courseGroupId || sameEntityId(r.courseGroupId, courseGroupId))
+            );
+          });
+        }
+      }
+
+      const seenIds = new Set<string>();
+      const results: (Student & { registrationCategory?: CourseCategory })[] = [];
+      regs.forEach(reg => {
+        const student =
+          dualAttendanceLookupIndex.studentMap.get(reg.studentId) ||
+          students.find(s => sameEntityId(s.id, reg.studentId));
+        if (!student || seenIds.has(student.id)) return;
+        seenIds.add(student.id);
+        const category = dualAttendanceLookupIndex.categoryMap.get(reg.courseCategoryId);
+        results.push({
+          ...student,
+          registrationCategory: category
+        });
+      });
+      return results;
     },
-    [registrationsByCourseGroupMap, dualAttendanceLookupIndex]
+    [registrationsByCourseGroupMap, dualAttendanceLookupIndex, courseGroups, studentCourseRegistrations, students]
   );
 
   // Helper: Detect Pending Attendance Sessions
