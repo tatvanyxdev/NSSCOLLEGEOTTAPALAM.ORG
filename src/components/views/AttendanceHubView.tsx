@@ -585,7 +585,7 @@ export const AttendanceHubView: React.FC = () => {
                 : isHOD
                 ? `HOD (${departments.find(d => d.id === hodDeptId)?.code || 'Dept'})`
                 : isClassTutor && activeTab === 'TUTOR_COHORT'
-                ? `Tutor (${tutorCohort?.programme?.shortName || tutorCohort?.programme?.title || 'Cohort'})`
+                ? `Tutor (${tutorCohort?.programme?.code || tutorCohort?.programme?.name || 'Cohort'})`
                 : 'Classes'}
             </span>
           </div>

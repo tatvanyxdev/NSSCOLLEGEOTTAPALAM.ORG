@@ -931,7 +931,7 @@ export const TimetableView: React.FC = () => {
                                         </div>
                                         {group && (
                                           <div className="text-[9px] text-slate-400 flex items-center justify-between">
-                                            <span>{group.name}</span>
+                                            <span>{group.groupName}</span>
                                             <span>Sem {entry.semesterNumber || offering?.semesterNumber || 1}</span>
                                           </div>
                                         )}
@@ -1083,7 +1083,7 @@ export const TimetableView: React.FC = () => {
                                 </span>
                                 {group && (
                                   <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700">
-                                    {group.name}
+                                    {group.groupName}
                                   </span>
                                 )}
                               </div>
@@ -1273,7 +1273,7 @@ export const TimetableView: React.FC = () => {
                   const grouped: { [key: string]: typeof courses } = {};
                   filteredCourses.forEach(c => {
                     const cat = courseCategories.find(cat => cat.id === c.categoryId);
-                    const groupKey = cat?.name || (c.type === 'THEORY' ? 'Theory Courses' : 'Practical / Lab Courses');
+                    const groupKey = cat?.name || ((c.practicalHours ?? 0) === 0 ? 'Theory Courses' : 'Practical / Lab Courses');
                     if (!grouped[groupKey]) grouped[groupKey] = [];
                     grouped[groupKey].push(c);
                   });
@@ -1347,7 +1347,7 @@ export const TimetableView: React.FC = () => {
                       : courseGroups
                     ).map(g => (
                       <option key={g.id} value={g.id}>
-                        {g.name} ({g.type}) {g.room ? `[${g.room}]` : ''}
+                        {g.groupName} {g.room ? `[${g.room}]` : ''}
                       </option>
                     ))}
                     <option value="DEFAULT_GROUP">Batch A (Main Lecture Class)</option>

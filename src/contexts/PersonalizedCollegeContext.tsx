@@ -213,13 +213,8 @@ export const PersonalizedCollegeProvider: React.FC<{ children: React.ReactNode }
       if (match) return match;
     }
 
-    // Allow switcher fallback strictly for Super Admin inspection
-    if (activeRole === 'SUPER_ADMIN') {
-      return students.find(s => s.id === selectedStudentId) || students[0] || null;
-    }
-
     return null;
-  }, [activeRole, user, students, selectedStudentId]);
+  }, [activeRole, user, students]);
 
   const currentFaculty = useMemo(() => {
     if (['STUDENT'].includes(activeRole)) return null;
@@ -671,7 +666,7 @@ export const PersonalizedCollegeProvider: React.FC<{ children: React.ReactNode }
           sa =>
             sa.courseGroupId === entry.courseGroupId &&
             sa.date === todayDateStr &&
-            sa.status === 'APPROVED'
+            sa.status === 'ASSIGNED'
         );
 
         const subFaculty = sub ? faculty.find(f => f.id === sub.substituteFacultyId) : undefined;

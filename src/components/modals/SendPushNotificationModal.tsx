@@ -52,8 +52,8 @@ export const SendPushNotificationModal: React.FC<SendPushNotificationModalProps>
   const userDept = academicDepartments.find(
     (d) =>
       d.id === user?.departmentId ||
-      d.hodId === user?.id ||
-      d.name === user?.departmentName
+      d.id === user?.facultyProfile?.departmentId ||
+      d.hodFacultyId === user?.id
   ) || academicDepartments[0];
 
   const senderDepartmentId = senderRole === 'HOD' ? userDept?.id : undefined;

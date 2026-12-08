@@ -1225,8 +1225,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab, onNa
       )}
 
       {/* HOD Subject Approval Requests & Allocation Queue */}
-      {activeRole !== 'STUDENT' &&
-        (['HOD', 'PRINCIPAL', 'SUPER_ADMIN'].includes(activeRole) ||
+      {(['HOD', 'PRINCIPAL', 'SUPER_ADMIN'].includes(activeRole) ||
           Boolean(user?.roles?.some(r => ['HOD', 'PRINCIPAL', 'SUPER_ADMIN'].includes(r))) ||
           Boolean(
             departments.find(

@@ -204,7 +204,7 @@ export const DepartmentHubView: React.FC = () => {
                       className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1"
                     >
                       <span className="px-2 py-0.5 bg-blue-50 text-blue-800 text-[10px] font-bold rounded">
-                        {prog.level} • {prog.durationSemesters} Semesters
+                        {prog.type || prog.degreeType || 'UG'} • {prog.durationSemesters} Semesters
                       </span>
                       <h4 className="text-xs font-bold text-slate-900">{prog.name}</h4>
                     </div>

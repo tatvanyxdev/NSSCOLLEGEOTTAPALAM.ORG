@@ -324,7 +324,9 @@ interface CollegeDataContextType {
     category?: CourseCategory;
     scheduledFaculty?: Faculty;
     effectiveFaculty?: Faculty;
+    faculty?: Faculty;
     substituteFaculty?: Faculty;
+    override?: DailyScheduleOverride;
     isSubstitute: boolean;
     isCancelled: boolean;
     isExtra: boolean;
@@ -378,7 +380,7 @@ interface CollegeDataContextType {
   // Analytical Helpers
   getStudentAttendanceSummary: (studentId: string) => DualAttendanceSummary;
 
-  getCourseGroupRegisteredStudents: (courseGroupId: string) => (Student & { registrationCategory: CourseCategory | undefined })[];
+  getCourseGroupRegisteredStudents: (courseGroupId: string) => (Student & { registrationCategory?: CourseCategory })[];
   getPendingAttendanceSessions: (facultyId?: string, departmentId?: string) => ClassSession[];
   exportAttendanceReportToCsv: (
     filename?: string,
@@ -2373,7 +2375,7 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setTimetableEntries(prev => prev.filter(t => t.facultyId !== id));
       // Remove substitute assignments
       setSubstituteAssignments(prev =>
-        prev.filter(sa => sa.facultyId !== id && sa.substituteFacultyId !== id)
+        prev.filter(sa => sa.originalFacultyId !== id && sa.substituteFacultyId !== id)
       );
       addAuditLog('DELETE_FACULTY', 'FACULTY', id);
       return { success: true };
@@ -3761,7 +3763,8 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const courseOffering = courseOfferings.find(o => sameEntityId(o.id, entry.courseOfferingId));
       const course = courses.find(c => sameEntityId(c.id, courseOffering?.courseId));
       const courseGroup = courseGroups.find(g => sameEntityId(g.id, entry.courseGroupId));
-      const category = courseCategories.find(cat => sameEntityId(cat.id, courseOffering?.courseCategoryId));
+      const courseCategoryId = course?.categoryId || (courseOffering as { courseCategoryId?: string } | undefined)?.courseCategoryId;
+      const category = courseCategories.find(cat => sameEntityId(cat.id, courseCategoryId));
 
       const scheduledFaculty = faculty.find(f => sameEntityId(f.id, entry.facultyId));
       const subFacultyId = override?.substituteFacultyId;
@@ -3806,7 +3809,9 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         category,
         scheduledFaculty,
         effectiveFaculty,
+        faculty: effectiveFaculty,
         substituteFaculty,
+        override,
         isSubstitute: !!substituteFaculty,
         isCancelled,
         isExtra: false,
@@ -3826,7 +3831,8 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const courseOffering = courseOfferings.find(o => sameEntityId(o.id, extraSess.courseOfferingId));
       const course = courses.find(c => sameEntityId(c.id, courseOffering?.courseId));
       const courseGroup = courseGroups.find(g => sameEntityId(g.id, extraSess.courseGroupId));
-      const category = courseCategories.find(cat => sameEntityId(cat.id, courseOffering?.courseCategoryId));
+      const courseCategoryId = course?.categoryId || (courseOffering as { courseCategoryId?: string } | undefined)?.courseCategoryId;
+      const category = courseCategories.find(cat => sameEntityId(cat.id, courseCategoryId));
       const effectiveFaculty = faculty.find(f => sameEntityId(f.id, extraSess.facultyId));
 
       if (filterDepartmentId && filterDepartmentId !== 'ALL' && !sameEntityId(courseOffering?.departmentId, filterDepartmentId)) {
@@ -3845,7 +3851,9 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         category,
         scheduledFaculty: effectiveFaculty,
         effectiveFaculty,
+        faculty: effectiveFaculty,
         substituteFaculty: undefined,
+        override: undefined,
         isSubstitute: false,
         isCancelled: extraSess.status === 'CANCELLED',
         isExtra: true,

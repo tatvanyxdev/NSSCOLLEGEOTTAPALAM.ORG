@@ -447,6 +447,8 @@ export function buildAggregatedAttendanceReport(input: ComputeReportInput): Aggr
       .map(e => e.id)
   );
 
+  const uniqueClassSessions = deduplicateClassSessions(classSessions);
+
   // Identify course groups belonging to faculty scope (if TEACHER role)
   const teacherAllowedGroupIds = facultyScopeId
     ? (() => {
@@ -485,8 +487,6 @@ export function buildAggregatedAttendanceReport(input: ComputeReportInput): Aggr
         return set;
       })()
     : null;
-
-  const uniqueClassSessions = deduplicateClassSessions(classSessions);
 
   const activePeriodId = periodId && periodId !== 'ALL' ? periodId : null;
   const cohortStudentIdSet = cohortStudentIds && cohortStudentIds.length > 0 ? new Set(cohortStudentIds) : null;

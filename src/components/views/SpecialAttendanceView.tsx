@@ -587,7 +587,7 @@ export const SpecialAttendanceView: React.FC = () => {
         `"${ev?.title || 'Special Attendance'}"`,
         ev?.eventType || 'SPECIAL',
         rec.date,
-        period?.periodName || rec.periodId,
+        period?.label || rec.periodId,
         stu?.rollNumber || '',
         stu?.admissionNumber || '',
         `"${stu?.fullName || ''}"`,
@@ -1046,7 +1046,7 @@ export const SpecialAttendanceView: React.FC = () => {
                                   </span>
                                 </div>
                                 <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                                  {student.universityRegisterNumber} • {prog?.title || 'Student'}
+                                  {student.universityRegisterNumber} • {prog?.name || 'Student'}
                                 </div>
                                 <div className="mt-1 flex items-center gap-1.5">
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
@@ -1303,7 +1303,7 @@ export const SpecialAttendanceView: React.FC = () => {
                           {prog && (
                             <div className="flex items-center gap-1.5">
                               <GraduationCap className="w-4 h-4 text-slate-400" />
-                              <span className="font-semibold text-slate-700">Programme:</span> {prog.title}
+                              <span className="font-semibold text-slate-700">Programme:</span> {prog.name}
                             </div>
                           )}
 
@@ -1524,7 +1524,7 @@ export const SpecialAttendanceView: React.FC = () => {
                             : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
                         }`}
                       >
-                        <div className="text-xs font-bold">{period.periodName}</div>
+                        <div className="text-xs font-bold">{period.label}</div>
                         <div className={`text-[10px] ${isSelected ? 'text-slate-300' : 'text-slate-400'}`}>
                           {period.startTime} - {period.endTime}
                         </div>
@@ -1543,7 +1543,7 @@ export const SpecialAttendanceView: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                 {/* College Wide */}
-                {(!isHOD || activeRole === 'SUPER_ADMIN' || activeRole === 'PRINCIPAL') && (
+                {!isHOD && (
                   <button
                     type="button"
                     onClick={() => setFormScopeType('COLLEGE')}
@@ -1679,7 +1679,7 @@ export const SpecialAttendanceView: React.FC = () => {
                       .filter(prog => !isHOD || !hodDeptId || prog.departmentId === hodDeptId)
                       .map(prog => (
                         <option key={prog.id} value={prog.id}>
-                          {prog.title} ({prog.code})
+                          {prog.name} ({prog.code})
                         </option>
                       ))}
                   </select>
@@ -1970,7 +1970,7 @@ export const SpecialAttendanceView: React.FC = () => {
 
                           <td className="px-4 py-3">
                             <div className="font-medium text-slate-800 text-xs">{rec.date}</div>
-                            <div className="text-xs text-slate-500">{period?.periodName || 'Period'}</div>
+                            <div className="text-xs text-slate-500">{period?.label || 'Period'}</div>
                           </td>
 
                           <td className="px-4 py-3">
@@ -2060,7 +2060,7 @@ export const SpecialAttendanceView: React.FC = () => {
                       <div>
                         <div className="font-bold text-slate-900">{student?.fullName}</div>
                         <div className="text-slate-500">
-                          Roll: {student?.rollNumber} • Period: {period?.periodName || rec.periodId}
+                          Roll: {student?.rollNumber} • Period: {period?.label || rec.periodId}
                         </div>
                       </div>
 

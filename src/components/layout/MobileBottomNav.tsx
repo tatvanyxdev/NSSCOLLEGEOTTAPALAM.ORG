@@ -19,7 +19,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   onOpenMore
 }) => {
   const { activeRole } = useAuth();
-  const isStudent = activeRole === 'student';
+  const isStudent = activeRole === 'STUDENT';
 
   const navItems = [
     {

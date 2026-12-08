@@ -150,6 +150,7 @@ export interface AdmissionBatch {
   id: string;
   batchName: string;
   academicYearId: string;
+  departmentId?: string;
   expectedStrength?: number;
   maxStrength?: number;
   isActive: boolean;
@@ -213,6 +214,7 @@ export interface CourseGroup {
   id: string;
   courseOfferingId: string;
   groupName: string;
+  facultyId?: string;
   capacity?: number;
   maxCapacity?: number;
   expectedStrength?: number;
@@ -238,8 +240,11 @@ export interface Student {
   phoneNumber?: string;
   programmeId: string;
   homeDepartmentId: string;
+  departmentId?: string;
   admissionAcademicYear?: string;
   admissionBatch: string;
+  admissionBatchId?: string;
+  batchId?: string;
   currentSemester: number;
   yearOfStudy?: number;
   status: StudentStatus;
@@ -251,6 +256,8 @@ export interface Student {
   guardianName?: string;
   guardianPhone?: string;
   profilePhotoUrl?: string;
+  mustChangePassword?: boolean;
+  enrollmentDate?: string;
   isActive?: boolean;
   createdAt?: string;
 }

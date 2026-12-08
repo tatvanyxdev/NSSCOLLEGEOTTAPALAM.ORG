@@ -888,7 +888,12 @@ export const SystemSettingsView: React.FC = () => {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {admissionBatches.map(batch => {
-                      const enrolledCount = students.filter(s => s.admissionBatchId === batch.id).length;
+                      const enrolledCount = students.filter(
+                        s =>
+                          s.admissionBatch === batch.batchName ||
+                          s.admissionBatch === batch.id ||
+                          s.admissionBatchId === batch.id
+                      ).length;
                       const expected = batch.expectedStrength || 60;
                       const max = batch.maxStrength || 72;
 
