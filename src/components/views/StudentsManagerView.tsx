@@ -11,6 +11,9 @@ import { AttendanceCalculatorModal } from '../student/AttendanceCalculatorModal'
 import { StudentIndividualProfileView } from './StudentIndividualProfileView';
 import { OnboardedStudentsDirectoryView } from './OnboardedStudentsDirectoryView';
 import { BulkStudentUploadModal } from '../modals/BulkStudentUploadModal';
+import { QuickRegisterStudentModal } from '../modals/QuickRegisterStudentModal';
+import { ClassRosterVerifyModal } from '../students/ClassRosterVerifyModal';
+import { isRollNumberMissing } from '../../utils/studentRollHelper';
 import {
   checkCredentialRules,
   validateUsername,
@@ -25,25 +28,19 @@ import {
   Users,
   Plus,
   Search,
-  Filter,
   IdCard,
   Edit2,
-  CalendarCheck,
-  GraduationCap,
-  Sparkles,
   Calculator,
-  KeyRound,
-  ShieldCheck,
   AlertCircle,
   CheckCircle2,
-  Phone,
-  Mail,
-  BookOpen,
-  ArrowRight,
   UserCheck,
   Trash2,
   CheckSquare,
-  FileSpreadsheet
+  FileSpreadsheet,
+  UserPlus,
+  ChevronDown,
+  ChevronUp,
+  ListChecks
 } from 'lucide-react';
 
 interface StudentsManagerViewProps {
@@ -105,11 +102,6 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
     )?.id;
   const hodDeptId = activeRole === 'HOD' ? facultyDeptId : undefined;
 
-  // CRITICAL: If the logged in user is a student, strictly isolate them to their individual profile!
-  if (isStudent) {
-    return <StudentIndividualProfileView />;
-  }
-
   // Enrollment & management permissions aligned strictly with centralized permissions matrix
   const canCreate = can(activeRole, 'students', 'create');
   const canEdit = can(activeRole, 'students', 'update');
@@ -131,7 +123,9 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
   const [showAllStudents, setShowAllStudents] = useState(false);
 
   // Modals & Deletion State
+  const [isQuickRegisterOpen, setIsQuickRegisterOpen] = useState(false);
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [showMoreFormFields, setShowMoreFormFields] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
   const [viewingIdStudent, setViewingIdStudent] = useState<Student | null>(null);
   const [calcStudentId, setCalcStudentId] = useState<string | null>(null);
@@ -139,6 +133,7 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
   const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
+  const [isVerifyRosterOpen, setIsVerifyRosterOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -488,6 +483,7 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
     if (!canCreate) return;
     setEditingStudent(null);
     setFormError(null);
+    setShowMoreFormFields(false);
 
     setFullName('');
     setMobileNumber('');
@@ -500,7 +496,7 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
     const matchedProg = programmes.find(p => p.departmentId === initialDeptId) || programmes[0];
     setHomeDepartmentId(initialDeptId);
     setProgrammeId(matchedProg?.id || 'prog-bsc-cs');
-    setAdmissionBatch('2026-2030');
+    setAdmissionBatch(settings.activeAcademicYear || '2026-2030');
     setCurrentSemester(1);
     setYearOfStudy(1);
     setUsername('');
@@ -517,6 +513,7 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
     if (!canEdit) return;
     setEditingStudent(s);
     setFormError(null);
+    setShowMoreFormFields(true);
 
     const sDob = formatDobForInput(s.dateOfBirth) || '';
     const sMob = s.mobileNumber || s.phoneNumber || s.phone || '';
@@ -549,27 +546,18 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
     e.preventDefault();
     setFormError(null);
 
-    // Mandated Fields Validation
     if (!fullName.trim()) {
       setFormError('Student Full Name is required.');
       return;
     }
-    if (!mobileNumber.trim()) {
-      setFormError('Mobile Number is required as per college structure.');
-      return;
-    }
-    if (!universityRegNo.trim()) {
-      setFormError('University REGISTER NUMBER is required.');
-      return;
-    }
-    if (!email.trim()) {
-      setFormError('Email ID is required.');
-      return;
-    }
 
-    // Duplicate Checks (University Register Number, Mobile Number, Email ID only)
     const cleanRegNo = universityRegNo.trim().toUpperCase();
-    const finalUsername = username.trim() ? username.trim().toUpperCase() : cleanRegNo;
+    const randTag = Date.now().toString().slice(-5);
+    const finalUsername = username.trim()
+      ? username.trim().toUpperCase()
+      : cleanRegNo || `STU${randTag}`;
+
+    // Duplicate Checks (University Register Number, Mobile Number, Email ID when provided)
     const duplicateMatch = findDuplicateStudent(
       {
         universityRegisterNumber: cleanRegNo,
@@ -583,23 +571,20 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
       setFormError(duplicateMatch.message);
       return;
     }
+
     let finalPassword = password.trim();
     if (!editingStudent && !finalPassword) {
       finalPassword = generateDefaultStudentPassword(dateOfBirth, mobileNumber);
-      if (!finalPassword) {
-        setFormError('Please enter a portal password (min 6 characters with a digit) or provide Date of Birth + 10-digit Mobile Number.');
+    }
+
+    if (username.trim()) {
+      const userVal = validateUsername(finalUsername);
+      if (!userVal.isValid) {
+        setFormError(`Username Error: ${userVal.errors.join(' ')}`);
         return;
       }
     }
 
-    // Username Validation
-    const userVal = validateUsername(finalUsername);
-    if (!userVal.isValid) {
-      setFormError(`Username Error: ${userVal.errors.join(' ')}`);
-      return;
-    }
-
-    // Password Validation (required on create, optional on edit)
     if (finalPassword) {
       const passVal = validatePassword(finalPassword);
       if (!passVal.isValid) {
@@ -612,21 +597,26 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
       }
     }
 
+    const cleanAdmissionNo =
+      admissionNumber.trim().toUpperCase() || cleanRegNo || `TRL-${new Date().getFullYear()}-${randTag}`;
+    const cleanRollNo =
+      rollNumber.trim() || String(students.filter(s => sameId(s.homeDepartmentId, homeDepartmentId)).length + 1).padStart(2, '0');
+
     const payload: Partial<Student> = {
       fullName: fullName.trim(),
       mobileNumber: mobileNumber.trim(),
       phone: mobileNumber.trim(),
       phoneNumber: mobileNumber.trim(),
-      dateOfBirth: formatDobForDisplay(dateOfBirth) || dateOfBirth,
-      universityRegisterNumber: universityRegNo.trim().toUpperCase(),
+      dateOfBirth: dateOfBirth ? formatDobForDisplay(dateOfBirth) || dateOfBirth : '',
+      universityRegisterNumber: cleanRegNo,
       email: email.trim().toLowerCase(),
       homeDepartmentId: homeDepartmentId || departments[0]?.id || 'dept-cs',
       programmeId: programmeId || programmes[0]?.id || 'prog-bsc-cs',
       currentSemester: Number(currentSemester),
       yearOfStudy: Number(yearOfStudy),
       username: finalUsername,
-      admissionNumber: admissionNumber.trim().toUpperCase(),
-      rollNumber: rollNumber.trim(),
+      admissionNumber: cleanAdmissionNo,
+      rollNumber: cleanRollNo,
       admissionBatch,
       bloodGroup,
       gender,
@@ -645,7 +635,7 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
         }
         const res = await updateStudent(editingStudent.id, payload);
         if (!res.success) {
-          setFormError(res.error || 'Failed to update student in Supabase PostgreSQL.');
+          setFormError(res.error || 'Failed to update student record.');
           setIsSaving(false);
           return;
         }
@@ -664,17 +654,13 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
         }
         const res = await addStudent({
           ...payload,
-          password: finalPassword,
+          password: finalPassword || undefined,
           status: 'ACTIVE',
-          isActive: true,
-          profilePhotoUrl:
-            gender === 'Male'
-              ? 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80'
-              : 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'
+          isActive: true
         } as Omit<Student, 'id' | 'createdAt'>);
 
         if (!res.success) {
-          setFormError(res.error || 'Failed to enroll student in Supabase PostgreSQL.');
+          setFormError(res.error || 'Failed to register student.');
           setIsSaving(false);
           return;
         }
@@ -747,6 +733,11 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
     setTimeout(() => setActionMessage(null), 4000);
   };
 
+  // CRITICAL: If the logged in user is a student, strictly isolate them to their individual profile!
+  if (isStudent) {
+    return <StudentIndividualProfileView />;
+  }
+
   return (
     <div className="space-y-6">
       {/* Toast Notification */}
@@ -775,55 +766,55 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
         </div>
       )}
       {/* Header */}
-      <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-white rounded-xl p-4 sm:p-5 border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-xl font-bold font-display text-slate-900">
-            Students
-          </h2>
-          <span className="text-xs font-medium text-slate-500 tabular-nums">
-            {rosterTab === 'FULL_ONBOARDED'
-              ? `${students.length} total onboarded`
-              : `${filteredStudents.length} shown`}
-          </span>
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">Students</h2>
+            <p className="text-xs text-slate-500 tabular-nums">
+              {rosterTab === 'FULL_ONBOARDED'
+                ? `${students.length} total onboarded`
+                : `${filteredStudents.length} shown · ${students.length} total`}
+            </p>
+          </div>
 
-          {/* Mode Toggle: Scoped/Management View vs Full Onboarded Directory */}
           <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg ml-0 sm:ml-2">
             <button
               type="button"
               onClick={() => setRosterTab('MANAGED')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                 rosterTab === 'MANAGED'
                   ? 'bg-white text-slate-900 shadow-xs font-semibold'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               {isAssignedFacultyScoped
-                ? 'My Assigned Students'
+                ? 'My Class'
                 : activeRole === 'HOD'
                 ? 'Department Roster'
-                : 'Enrollment & Credentials'}
+                : 'Roster'}
             </button>
             <button
               type="button"
               onClick={() => setRosterTab('FULL_ONBOARDED')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                 rosterTab === 'FULL_ONBOARDED'
                   ? 'bg-white text-slate-900 shadow-xs font-semibold'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Full Onboarded List ({students.length})
+              All Onboarded ({students.length})
             </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           {onNavigateToStaffEnrollment && (
             <button
+              type="button"
               onClick={onNavigateToStaffEnrollment}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors"
+              className="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
             >
-              <UserCheck className="w-4 h-4 text-indigo-600" />
+              <UserCheck className="w-3.5 h-3.5 text-slate-500" />
               <span>Staff Directory</span>
             </button>
           )}
@@ -831,18 +822,48 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
           {canCreate && (
             <>
               <button
-                onClick={() => setIsBulkUploadOpen(true)}
-                className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+                type="button"
+                onClick={() => setIsQuickRegisterOpen(true)}
+                className="px-4 py-2 bg-rose-900 hover:bg-rose-800 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
               >
-                <FileSpreadsheet className="w-4 h-4" /> Import Excel
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Quick Register</span>
               </button>
               <button
+                type="button"
                 onClick={handleOpenAdd}
-                className="px-4 py-2 bg-rose-900 hover:bg-rose-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+                className="px-3.5 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
               >
-                <Plus className="w-4 h-4" /> Add Student
+                <Plus className="w-3.5 h-3.5" />
+                <span>Full Form</span>
               </button>
+              {['SUPER_ADMIN', 'PRINCIPAL', 'HOD', 'OFFICE_STAFF'].includes(activeRole) && (
+                <button
+                  type="button"
+                  onClick={() => setIsBulkUploadOpen(true)}
+                  className="px-3.5 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Import Excel</span>
+                </button>
+              )}
             </>
+          )}
+
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setIsVerifyRosterOpen(true)}
+              className="px-3.5 py-2 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <ListChecks className="w-3.5 h-3.5 text-emerald-700" />
+              <span>
+                Verify Class List
+                {students.some(s => s.isActive !== false && isRollNumberMissing(s.rollNumber))
+                  ? ` (${students.filter(s => s.isActive !== false && isRollNumberMissing(s.rollNumber)).length} missing)`
+                  : ''}
+              </span>
+            </button>
           )}
         </div>
       </div>
@@ -869,13 +890,24 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
       )}
 
       {/* Filter Toolbar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
+      <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <div className="relative w-full lg:w-72">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+          <input
+            type="text"
+            placeholder="Search name, reg no, roll, mobile..."
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            className="w-full text-xs pl-8 pr-3 py-2 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           <select
             value={hodDeptId || filterDept}
             disabled={Boolean(hodDeptId)}
             onChange={e => setFilterDept(e.target.value)}
-            className="w-full sm:w-auto text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white font-medium text-slate-700 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-900"
+            className="w-full sm:w-auto text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white font-medium text-slate-700 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900"
           >
             {!hodDeptId && <option value="ALL">All Departments</option>}
             {departments
@@ -888,26 +920,17 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
           </select>
 
           <select
-            value={filterYear}
-            onChange={e => setFilterYear(e.target.value)}
-            className="w-full sm:w-auto text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-rose-900"
-          >
-            <option value="ALL">All Class Years</option>
-            <option value="1">1st Year</option>
-            <option value="2">2nd Year</option>
-            <option value="3">3rd Year</option>
-            <option value="4">4th Year</option>
-          </select>
-
-          <select
             value={filterSem}
-            onChange={e => setFilterSem(e.target.value)}
-            className="w-full sm:w-auto text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-rose-900"
+            onChange={e => {
+              setFilterSem(e.target.value);
+              setFilterYear('ALL');
+            }}
+            className="w-full sm:w-auto text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-900"
           >
             <option value="ALL">All Semesters</option>
             {[1, 2, 3, 4, 5, 6, 7, 8].map(s => (
               <option key={s} value={s.toString()}>
-                Semester {s} (Year {Math.ceil(s / 2)})
+                Sem {s} · Year {Math.ceil(s / 2)}
               </option>
             ))}
           </select>
@@ -915,55 +938,43 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
           <select
             value={sortBy}
             onChange={e => setSortBy(e.target.value as any)}
-            className="w-full sm:w-auto text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-rose-900"
+            className="w-full sm:w-auto text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-900"
           >
-            <option value="department">Sort: Department-Wise</option>
-            <option value="classYear">Sort: Class Year-Wise</option>
-            <option value="semester">Sort: Semester-Wise</option>
-            <option value="name">Sort: Student Name</option>
-            <option value="rollNumber">Sort: Roll Number</option>
-            <option value="regNumber">Sort: Univ Register No</option>
+            <option value="department">Sort: Department</option>
+            <option value="semester">Sort: Semester</option>
+            <option value="name">Sort: Name</option>
+            <option value="rollNumber">Sort: Roll No</option>
+            <option value="regNumber">Sort: Register No</option>
           </select>
 
           <button
             type="button"
             onClick={() => setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'))}
-            className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
-            title="Toggle Ascending / Descending"
+            className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap"
+            title="Toggle Sort Order"
           >
-            {sortDir === 'asc' ? 'Asc ↑' : 'Desc ↓'}
+            {sortDir === 'asc' ? 'A–Z ↑' : 'Z–A ↓'}
           </button>
-        </div>
-
-        <div className="relative w-full lg:w-72">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-          <input
-            type="text"
-            placeholder="Search Name, Reg No, Mobile, Username..."
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            className="w-full text-xs pl-9 pr-3.5 py-2 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-rose-900"
-          />
         </div>
       </div>
 
       {/* Bulk Action Bar when items are selected */}
       {canDelete && selectedStudentIds.length > 0 && (
-        <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in duration-200">
-          <div className="flex items-center gap-2 text-rose-950 font-bold text-xs">
+        <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-rose-950 font-semibold text-xs">
             <CheckSquare className="w-4 h-4 text-rose-700 shrink-0" />
             <span>{selectedStudentIds.length} student{selectedStudentIds.length > 1 ? 's' : ''} selected</span>
           </div>
           <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
             <button
               onClick={() => setSelectedStudentIds([])}
-              className="flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-800 hover:bg-rose-100 transition-colors text-center"
+              className="flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-medium text-rose-800 hover:bg-rose-100 transition-colors text-center cursor-pointer"
             >
-              Deselect All
+              Deselect
             </button>
             <button
               onClick={() => setIsBulkDeleteOpen(true)}
-              className="flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-700 hover:bg-rose-800 text-white shadow-xs flex items-center justify-center gap-1.5 transition-colors"
+              className="flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-700 hover:bg-rose-800 text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Delete Selected ({selectedStudentIds.length})</span>
@@ -972,14 +983,14 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
         </div>
       )}
 
-      {/* Students Master Table */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+      {/* Students Table */}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
               <tr>
                 {canDelete && (
-                  <th className="py-3.5 px-3 w-10 text-center">
+                  <th className="py-3 px-3 w-10 text-center">
                     <input
                       type="checkbox"
                       checked={filteredStudents.length > 0 && selectedStudentIds.length === filteredStudents.length}
@@ -989,13 +1000,13 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
                     />
                   </th>
                 )}
-                <th className="py-3.5 px-4">Student & Contact</th>
-                <th className="py-3.5 px-4">Univ Register Number</th>
-                <th className="py-3.5 px-4">Department & Programme</th>
-                <th className="py-3.5 px-4">Semester & Year</th>
-                {canViewPortalCredentials && <th className="py-3.5 px-4">Portal Login</th>}
-                <th className="py-3.5 px-4 text-center">Attendance %</th>
-                <th className="py-3.5 px-4 text-right">Actions</th>
+                <th className="py-3 px-4">Student</th>
+                <th className="py-3 px-4">Register / Roll No</th>
+                <th className="py-3 px-4">Department &amp; Programme</th>
+                <th className="py-3 px-4">Semester</th>
+                {canViewPortalCredentials && <th className="py-3 px-4">Username</th>}
+                <th className="py-3 px-4 text-right">Attendance</th>
+                <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -1003,18 +1014,30 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
                 <tr>
                   <td
                     colSpan={(canDelete ? 1 : 0) + (canViewPortalCredentials ? 1 : 0) + 6}
-                    className="py-10 text-center text-slate-500 space-y-2"
+                    className="py-10 text-center text-slate-500 space-y-3"
                   >
-                    <p>No student records found matching the filter criteria.</p>
-                    {students.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setRosterTab('FULL_ONBOARDED')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors"
-                      >
-                        View Full Onboarded List ({students.length})
-                      </button>
-                    )}
+                    <p>No student records found matching the current filters.</p>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {canCreate && (
+                        <button
+                          type="button"
+                          onClick={() => setIsQuickRegisterOpen(true)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-900 hover:bg-rose-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>Quick Register Student</span>
+                        </button>
+                      )}
+                      {students.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setRosterTab('FULL_ONBOARDED')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors cursor-pointer"
+                        >
+                          View All Onboarded ({students.length})
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ) : (
@@ -1023,6 +1046,15 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
                   const prog = progMap.get(student.programmeId);
                   const summary = getStudentAttendanceSummary(student.id);
                   const isRowSelected = selectedStudentIdSet.has(student.id);
+                  const initials = (student.fullName || 'ST')
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map(p => p[0]?.toUpperCase() || '')
+                    .join('');
+                  const contactText = [student.mobileNumber || student.phoneNumber || student.phone, student.email]
+                    .filter(Boolean)
+                    .join(' · ');
 
                   return (
                     <tr
@@ -1041,120 +1073,99 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
                           />
                         </td>
                       )}
-                      {/* Name & Contact */}
+                      {/* Student Name & Contact */}
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
-                          <img
-                            src={
-                              student.profilePhotoUrl ||
-                              'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'
-                            }
-                            alt={student.fullName}
-                            referrerPolicy="no-referrer"
-                            className="w-9 h-9 rounded-xl object-cover border border-slate-200 shrink-0"
-                          />
+                          <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 font-semibold text-xs flex items-center justify-center shrink-0 border border-slate-200">
+                            {initials || 'ST'}
+                          </div>
                           <div className="min-w-0">
-                            <p className="font-bold text-slate-900 truncate">{student.fullName}</p>
-                            <p className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
-                              <Phone className="w-3 h-3 text-slate-400" />
-                              <span>{student.mobileNumber || student.phoneNumber || student.phone || 'N/A'}</span>
-                            </p>
-                            <p className="text-[10px] text-slate-400 truncate">{student.email}</p>
+                            <p className="font-semibold text-slate-900 truncate">{student.fullName}</p>
+                            {contactText ? (
+                              <p className="text-[11px] text-slate-500 truncate mt-0.5 tabular-nums">{contactText}</p>
+                            ) : (
+                              <p className="text-[11px] text-slate-400 mt-0.5">Quick onboarded</p>
+                            )}
                           </div>
                         </div>
                       </td>
 
-                      {/* University Register Number */}
-                      <td className="py-3 px-4 font-mono">
-                        <span className="px-2 py-1 rounded bg-amber-50 text-amber-900 font-bold border border-amber-200">
-                          {student.universityRegisterNumber || 'PENDING'}
-                        </span>
-                        <p className="text-[10px] text-slate-400 mt-1">Roll: {student.rollNumber} • {student.admissionNumber}</p>
+                      {/* Register / Roll Number */}
+                      <td className="py-3 px-4 font-mono tabular-nums">
+                        <div className="font-semibold text-slate-900">
+                          {student.universityRegisterNumber || student.admissionNumber || '—'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          Roll {student.rollNumber || '—'}
+                        </div>
                       </td>
 
                       {/* Department & Programme */}
                       <td className="py-3 px-4">
-                        <p className="font-semibold text-slate-800 truncate">
+                        <div className="font-medium text-slate-800 truncate max-w-[220px]">
                           {prog?.name || dept?.name || 'Academic Programme'}
-                        </p>
-                        <span className="text-[10px] text-blue-700 font-bold bg-blue-50 px-1.5 py-0.5 rounded">
-                          {dept?.code || prog?.code || 'COMMERCE'}
-                        </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {dept?.code || dept?.name || 'General'}
+                        </div>
                       </td>
 
-                      {/* Semester & Year of Study */}
-                      <td className="py-3 px-4">
-                        <p className="font-bold text-slate-800">
-                          Year {student.yearOfStudy || Math.ceil(student.currentSemester / 2)}
-                        </p>
-                        <p className="text-[11px] text-slate-500">Semester {student.currentSemester}</p>
-                        <span className="text-[10px] text-slate-400">{student.admissionBatch}</span>
+                      {/* Semester & Year */}
+                      <td className="py-3 px-4 tabular-nums">
+                        <div className="font-medium text-slate-800">
+                          Sem {student.currentSemester} · Yr {student.yearOfStudy || Math.ceil(student.currentSemester / 2)}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">{student.admissionBatch || '—'}</div>
                       </td>
 
-                      {/* Portal Login Credentials (restricted to Admin / Principal / Office / Dept HOD) */}
+                      {/* Portal Username */}
                       {canViewPortalCredentials && (
-                        <td className="py-3 px-4">
-                          <div className="font-mono text-xs font-bold text-slate-900">
-                            @{student.username || student.universityRegisterNumber || student.admissionNumber.toLowerCase()}
-                          </div>
-                          <div className="text-[10px] text-slate-600 mt-0.5 space-y-0.5">
-                            <div>
-                              <span className="font-semibold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                                Bcrypt Protected
-                              </span>
-                            </div>
-                            {student.dateOfBirth && (
-                              <div className="text-slate-400 text-[9px]">
-                                DOB: {student.dateOfBirth}
-                              </div>
-                            )}
-                          </div>
+                        <td className="py-3 px-4 font-mono text-xs text-slate-800">
+                          @{student.username || student.universityRegisterNumber || student.admissionNumber?.toLowerCase() || 'student'}
                         </td>
                       )}
 
                       {/* Attendance % */}
-                      <td className="py-3 px-4 text-center">
+                      <td className="py-3 px-4 text-right tabular-nums">
                         {summary.totalConducted === 0 ? (
-                          <div className="inline-flex flex-col items-center">
-                            <Badge variant="outline" size="md">
-                              No Sessions
-                            </Badge>
-                            <span className="text-[10px] text-slate-400 mt-0.5">
-                              {summary.policy === 'SESSION_STRICT' ? 'Session Rule' : 'Hour-Wise'}
-                            </span>
-                          </div>
+                          <span className="text-xs text-slate-400">—</span>
                         ) : (
-                          <div className="inline-flex flex-col items-center">
-                            <Badge
-                              variant={summary.isShortage ? 'danger' : summary.isWarning ? 'warning' : 'success'}
-                              size="md"
+                          <div>
+                            <span
+                              className={`font-semibold font-mono ${
+                                summary.isShortage
+                                  ? 'text-rose-700'
+                                  : summary.isWarning
+                                  ? 'text-amber-700'
+                                  : 'text-emerald-700'
+                              }`}
                             >
                               {summary.overallPercentage}%
-                            </Badge>
-                            <span className="text-[10px] text-slate-500 mt-0.5">
-                              {summary.policy === 'SESSION_STRICT'
-                                ? `${summary.awardedDays}/${summary.totalWorkingDays}d (${summary.consolidatedTotalAttended}/${summary.totalConducted} hrs)`
-                                : `${summary.consolidatedTotalAttended} / ${summary.totalConducted} hrs`}
                             </span>
+                            <div className="text-[11px] text-slate-500">
+                              {summary.policy === 'SESSION_STRICT'
+                                ? `${summary.awardedDays}/${summary.totalWorkingDays}d`
+                                : `${summary.consolidatedTotalAttended}/${summary.totalConducted} hrs`}
+                            </div>
                           </div>
                         )}
                       </td>
 
                       {/* Actions */}
                       <td className="py-3 px-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex items-center justify-end gap-1">
                           <button
                             onClick={() => setCalcStudentId(student.id)}
-                            className="p-1.5 rounded-lg text-slate-600 hover:text-blue-600 hover:bg-blue-50 transition-colors"
-                            title="Forecast Attendance Calculator"
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-blue-700 hover:bg-blue-50 transition-colors cursor-pointer"
+                            title="Attendance Calculator"
                           >
                             <Calculator className="w-4 h-4" />
                           </button>
 
                           <button
                             onClick={() => setViewingIdStudent(student)}
-                            className="p-1.5 rounded-lg text-slate-600 hover:text-amber-600 hover:bg-amber-50 transition-colors"
-                            title="View Digital Student ID"
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                            title="Student Digital ID"
                           >
                             <IdCard className="w-4 h-4" />
                           </button>
@@ -1162,8 +1173,8 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
                           {canEdit && (
                             <button
                               onClick={() => handleOpenEdit(student)}
-                              className="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
-                              title="Edit Student Information"
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                              title="Edit Student"
                             >
                               <Edit2 className="w-4 h-4" />
                             </button>
@@ -1172,8 +1183,8 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
                           {canDelete && (
                             <button
                               onClick={() => setStudentToDelete(student)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                              title="Delete Student Record"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                              title="Delete Student"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -1200,32 +1211,43 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
         </>
       )}
 
-      {/* Add / Edit Student Modal */}
+      {/* Quick Register Student Modal */}
+      {canCreate && (
+        <QuickRegisterStudentModal
+          isOpen={isQuickRegisterOpen}
+          onClose={() => setIsQuickRegisterOpen(false)}
+          onRegistered={(stu, enrolledCourseLabel) => {
+            setActionMessage({
+              type: 'success',
+              text: `Registered ${stu.fullName} (Roll ${stu.rollNumber}${
+                enrolledCourseLabel ? ` · Enrolled in ${enrolledCourseLabel}` : ''
+              }).`
+            });
+            setTimeout(() => setActionMessage(null), 4000);
+          }}
+        />
+      )}
+
+      {/* Simplified Full Form / Edit Student Modal */}
       {(canCreate || canEdit) && (
         <Modal
           isOpen={isAddOpen}
           onClose={() => setIsAddOpen(false)}
-          title={editingStudent ? 'Edit Enrolled Student Profile' : 'Enroll New Student (FYUGP)'}
+          title={editingStudent ? 'Edit Student Profile' : 'Enroll Student (Full Details)'}
         >
-          <form onSubmit={handleSave} className="space-y-4 max-h-[80vh] overflow-y-auto pr-1">
+          <form onSubmit={handleSave} className="space-y-4">
             {(formError || liveDuplicateMatch) && (
-              <div role="alert" className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2 font-semibold">
+              <div role="alert" className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-xs flex items-center gap-2 font-medium">
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
                 <span>{formError || liveDuplicateMatch?.message}</span>
               </div>
             )}
 
-            {/* Section 1: Mandated Identity Fields */}
-            <div className="p-4 bg-slate-50/70 rounded-xl border border-slate-200/80 space-y-3">
-              <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-                <Users className="w-4 h-4 text-rose-900" />
-                Mandatory Student Identification
-              </h4>
-
-              {/* Full Name */}
+            {/* Primary Student Details */}
+            <div className="space-y-3">
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  Full Name <span className="text-rose-500">*</span>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Full Name <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="text"
@@ -1233,98 +1255,93 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
                   value={fullName}
                   onChange={e => setFullName(e.target.value)}
                   placeholder="e.g. Ananya S. Nair"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium focus:ring-2 focus:ring-rose-900"
+                  className="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
                 />
               </div>
 
-              {/* Mobile Number, Date of Birth & University Register Number */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Mobile Number <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    value={mobileNumber}
-                    onChange={e => handleMobileChange(e.target.value)}
-                    placeholder="10-digit mobile number (e.g. 9847123456)"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium focus:ring-2 focus:ring-rose-900"
-                  />
-                  <p className="text-[10px] text-slate-500 mt-1">Last 2 digits used in default password</p>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Date of Birth (DOB) <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={dateOfBirth}
-                    onChange={e => handleDobChange(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium focus:ring-2 focus:ring-rose-900"
-                  />
-                  <p className="text-[10px] text-slate-500 mt-1">
-                    Formatted: {formatDobForDisplay(dateOfBirth) || 'DD/MM/YYYY'}
-                  </p>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    University REGISTER NUMBER <span className="text-rose-500">*</span>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Univ Register No <span className="text-slate-400 font-normal">(optional)</span>
                   </label>
                   <input
                     type="text"
-                    required
                     value={universityRegNo}
                     onChange={e => handleUniversityRegChange(e.target.value)}
                     placeholder="e.g. UCOTFCS001"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono uppercase font-bold focus:ring-2 focus:ring-rose-900"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-slate-900"
                   />
-                  <p className="text-[10px] text-amber-700 font-semibold mt-1">Auto-sets Student Username</p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Roll No <span className="text-slate-400 font-normal">(optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={rollNumber}
+                    onChange={e => setRollNumber(e.target.value)}
+                    placeholder="e.g. 01"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Mobile <span className="text-slate-400 font-normal">(optional)</span>
+                  </label>
+                  <input
+                    type="tel"
+                    value={mobileNumber}
+                    onChange={e => handleMobileChange(e.target.value)}
+                    placeholder="10-digit mobile"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
                 </div>
               </div>
 
-              {/* Email Address */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  Email ID <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={e => setEmail(e.target.value)}
-                  placeholder="student@nssce.ac.in"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-rose-900"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Email <span className="text-slate-400 font-normal">(optional)</span>
+                  </label>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={e => setEmail(e.target.value)}
+                    placeholder="student@nssce.ac.in"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Date of Birth <span className="text-slate-400 font-normal">(optional)</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={dateOfBirth}
+                    onChange={e => handleDobChange(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
+                </div>
               </div>
             </div>
 
-            {/* Section 2: Academic Program, Department, Semester, Year of Study */}
-            <div className="p-4 bg-slate-50/70 rounded-xl border border-slate-200/80 space-y-3">
-              <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-                <GraduationCap className="w-4 h-4 text-blue-700" />
-                Department & Academic Structure
-              </h4>
-
+            {/* Academic Placement */}
+            <div className="pt-3 border-t border-slate-200 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Department */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Department <span className="text-rose-500">*</span>
-                  </label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Department</label>
                   {activeRole === 'HOD' && hodDeptId ? (
-                    <div className="px-3.5 py-2.5 rounded-xl border border-blue-200 bg-blue-50 text-blue-900 text-sm font-semibold flex items-center justify-between">
-                      <span>{departments.find(d => d.id === hodDeptId)?.name || 'Department'}</span>
-                      <span className="text-[10px] bg-blue-200 text-blue-800 px-2 py-0.5 rounded-full uppercase">HOD Locked</span>
+                    <div className="px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 text-sm font-medium">
+                      {departments.find(d => d.id === hodDeptId)?.name || 'Department'}
                     </div>
                   ) : (
                     <select
                       value={homeDepartmentId}
                       onChange={e => setHomeDepartmentId(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white font-medium"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                     >
                       {departments.map(d => (
                         <option key={d.id} value={d.id}>
@@ -1335,15 +1352,12 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
                   )}
                 </div>
 
-                {/* Major Programme */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Degree Programme <span className="text-rose-500">*</span>
-                  </label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Programme</label>
                   <select
                     value={programmeId || programmes[0]?.id || 'prog-bsc-cs'}
                     onChange={e => setProgrammeId(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white font-medium"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                   >
                     {programmes.length === 0 ? (
                       <option value="prog-bsc-cs">BSc Computer Science (UG)</option>
@@ -1359,15 +1373,12 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {/* Semester */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Semester <span className="text-rose-500">*</span>
-                  </label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Semester</label>
                   <select
                     value={currentSemester}
                     onChange={e => handleSemesterChange(Number(e.target.value))}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white font-bold"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                   >
                     {[1, 2, 3, 4, 5, 6, 7, 8].map(s => (
                       <option key={s} value={s}>
@@ -1377,228 +1388,153 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
                   </select>
                 </div>
 
-                {/* Year of Study */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Year of Study <span className="text-rose-500">*</span>
-                  </label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Year</label>
                   <select
                     value={yearOfStudy}
                     onChange={e => setYearOfStudy(Number(e.target.value))}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white font-bold"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                   >
-                    <option value={1}>1st Year (FYUGP)</option>
-                    <option value={2}>2nd Year (FYUGP)</option>
-                    <option value={3}>3rd Year (FYUGP)</option>
+                    <option value={1}>1st Year</option>
+                    <option value={2}>2nd Year</option>
+                    <option value={3}>3rd Year</option>
                     <option value={4}>4th Year (Honours)</option>
                   </select>
                 </div>
 
-                {/* Admission Batch */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Batch</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Batch</label>
                   <input
                     type="text"
                     value={admissionBatch}
                     onChange={e => setAdmissionBatch(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono"
                   />
                 </div>
               </div>
             </div>
 
-            {/* Section 3: Portal Login Credentials & Rules (Username & Password) */}
-            <div className="p-4 bg-amber-50/50 rounded-xl border border-amber-200/80 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <h4 className="text-xs font-bold text-amber-950 uppercase tracking-wider flex items-center gap-1.5">
-                  <KeyRound className="w-4 h-4 text-amber-700" />
-                  Student Portal Credentials (Auto-Derived from Registration)
-                </h4>
-                <button
-                  type="button"
-                  onClick={handleResetToDefaultCredentials}
-                  className="px-2.5 py-1 text-[11px] bg-amber-800 hover:bg-amber-900 text-white rounded-lg font-bold transition-all shadow-xs self-start sm:self-auto flex items-center gap-1"
-                >
-                  <span>🔄 Auto-Set Formula Credentials</span>
-                </button>
-              </div>
+            {/* Collapsible Additional Details & Portal Login */}
+            <div className="pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setShowMoreFormFields(prev => !prev)}
+                className="text-xs font-medium text-slate-700 hover:text-slate-900 flex items-center gap-1.5 cursor-pointer"
+              >
+                {showMoreFormFields ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                <span>{showMoreFormFields ? 'Hide additional details' : 'Additional details & login credentials'}</span>
+              </button>
 
-              {/* Formula explanation box as mandated by user */}
-              <div className="p-3 bg-amber-100/70 border border-amber-300/80 rounded-xl text-xs space-y-1 text-amber-950">
-                <p className="font-bold text-slate-900">
-                  Default Credentials Formula:
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-800 mt-1">
-                  <div className="p-2 bg-white rounded-lg border border-amber-200">
-                    <span className="font-bold text-rose-900">Username:</span> University Register Number entered above
-                    <div className="mt-0.5 font-mono font-bold text-slate-700 truncate">
-                      ➔ {universityRegNo ? universityRegNo.toUpperCase() : 'UCOTFCS001'}
+              {showMoreFormFields && (
+                <div className="mt-3 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">Portal Username</label>
+                      <input
+                        type="text"
+                        value={username}
+                        onChange={e => setUsername(e.target.value.toUpperCase())}
+                        placeholder="Auto-derived if blank"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono uppercase"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-xs font-medium text-slate-600">
+                          {editingStudent ? 'Reset Password (optional)' : 'Portal Password (optional)'}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleResetToDefaultCredentials}
+                          className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer"
+                        >
+                          Use DOB+Mobile
+                        </button>
+                      </div>
+                      <input
+                        type="password"
+                        value={password}
+                        onChange={e => setPassword(e.target.value)}
+                        placeholder="Auto-generated if blank"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono"
+                      />
                     </div>
                   </div>
-                  <div className="p-2 bg-white rounded-lg border border-amber-200">
-                    <span className="font-bold text-rose-900">Password:</span> Date of Birth (DDMMYYYY) + Mobile Last 2 Digits
-                    <div className="mt-0.5 font-mono font-bold text-emerald-800 truncate">
-                      ➔ {dateOfBirth && mobileNumber ? generateDefaultStudentPassword(dateOfBirth, mobileNumber) : '1404200590 (e.g. 14/04/2005 + 90)'}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">Admission No</label>
+                      <input
+                        type="text"
+                        value={admissionNumber}
+                        onChange={e => setAdmissionNumber(e.target.value)}
+                        placeholder="Auto if blank"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">Blood Group</label>
+                      <select
+                        value={bloodGroup}
+                        onChange={e => setBloodGroup(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+                      >
+                        <option value="">-- Select --</option>
+                        {['A+ve', 'A-ve', 'B+ve', 'B-ve', 'O+ve', 'O-ve', 'AB+ve', 'AB-ve'].map(bg => (
+                          <option key={bg} value={bg}>
+                            {bg}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">Gender</label>
+                      <select
+                        value={gender}
+                        onChange={e => setGender(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+                      >
+                        <option value="">-- Select --</option>
+                        <option value="Female">Female</option>
+                        <option value="Male">Male</option>
+                        <option value="Other">Other</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">Guardian Name</label>
+                      <input
+                        type="text"
+                        value={guardianName}
+                        onChange={e => setGuardianName(e.target.value)}
+                        placeholder="Parent or Guardian"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">Guardian Mobile</label>
+                      <input
+                        type="tel"
+                        value={guardianPhone}
+                        onChange={e => setGuardianPhone(e.target.value)}
+                        placeholder="10-digit guardian mobile"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                      />
                     </div>
                   </div>
                 </div>
-                <p className="text-[10px] text-amber-900/80 mt-1 italic">
-                  Example: Raju (DOB: 14/04/2005, Mobile: 1234567890) ➔ Default Password: <strong>1404200590</strong>
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Username */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-bold text-slate-700 uppercase">
-                      Portal Username <span className="text-rose-500">*</span>
-                    </label>
-                    <span className="text-[10px] text-slate-400">(Univ Reg No)</span>
-                  </div>
-                  <input
-                    type="text"
-                    value={username}
-                    onChange={e => setUsername(e.target.value.toUpperCase())}
-                    placeholder="Auto-derived from Univ Reg No (or custom)"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono uppercase font-bold focus:ring-2 focus:ring-amber-500"
-                  />
-                  {/* Realtime rules indicator */}
-                  <div className="mt-1.5 flex items-center gap-2 text-[10px]">
-                    <span className={username ? (usernameRules.hasMinLength ? 'text-emerald-700 font-bold' : 'text-slate-400') : 'text-slate-400'}>
-                      {username && usernameRules.hasMinLength ? '✓ 4+ chars' : '○ 4+ chars'}
-                    </span>
-                    <span>•</span>
-                    <span className={username ? (usernameRules.hasNumber ? 'text-emerald-700 font-bold' : 'text-slate-400') : 'text-slate-400'}>
-                      {username && usernameRules.hasNumber ? '✓ contains number' : '○ contains number'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Password */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-bold text-slate-700 uppercase">
-                      {editingStudent ? 'Reset Password (Optional)' : 'Password'}
-                    </label>
-                    <span className="text-[10px] text-slate-400">
-                      {editingStudent ? '(Leave blank to keep existing)' : '(Auto-derived or 6+ chars)'}
-                    </span>
-                  </div>
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                    placeholder={
-                      editingStudent
-                        ? 'Leave blank to keep existing (6+ chars to reset)'
-                        : 'Auto-derived from DOB + Mobile (or 6+ chars)'
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono font-bold focus:ring-2 focus:ring-amber-500"
-                  />
-                  {/* Realtime rules indicator */}
-                  <div className="mt-1.5 flex items-center gap-2 text-[10px]">
-                    <span className={password ? (password.trim().length >= 6 ? 'text-emerald-700 font-bold' : 'text-amber-600 font-bold') : 'text-slate-400'}>
-                      {password && password.trim().length >= 6 ? '✓ 6+ chars' : '○ 6+ chars'}
-                    </span>
-                    <span>•</span>
-                    <span className={password ? (passwordRules.hasNumber ? 'text-emerald-700 font-bold' : 'text-amber-600 font-bold') : 'text-slate-400'}>
-                      {password && passwordRules.hasNumber ? '✓ contains number' : '○ contains number'}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Section 4: Supplementary Institutional Records */}
-            <div className="p-4 bg-slate-50/70 rounded-xl border border-slate-200/80 space-y-3">
-              <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-emerald-700" />
-                Additional Institutional Information
-              </h4>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Roll No</label>
-                  <input
-                    type="text"
-                    value={rollNumber}
-                    onChange={e => setRollNumber(e.target.value)}
-                    placeholder="e.g. 01"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Adm No</label>
-                  <input
-                    type="text"
-                    value={admissionNumber}
-                    onChange={e => setAdmissionNumber(e.target.value)}
-                    placeholder="e.g. ADM-2026-101"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Blood Group</label>
-                  <select
-                    value={bloodGroup}
-                    onChange={e => setBloodGroup(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
-                  >
-                    <option value="">-- Select Blood Group --</option>
-                    {['A+ve', 'A-ve', 'B+ve', 'B-ve', 'O+ve', 'O-ve', 'AB+ve', 'AB-ve'].map(bg => (
-                      <option key={bg} value={bg}>
-                        {bg}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Gender</label>
-                  <select
-                    value={gender}
-                    onChange={e => setGender(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
-                  >
-                    <option value="">-- Select Gender --</option>
-                    <option value="Female">Female</option>
-                    <option value="Male">Male</option>
-                    <option value="Other">Other</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Guardian Name</label>
-                  <input
-                    type="text"
-                    value={guardianName}
-                    onChange={e => setGuardianName(e.target.value)}
-                    placeholder="Parent or Guardian"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Guardian Mobile</label>
-                  <input
-                    type="tel"
-                    value={guardianPhone}
-                    onChange={e => setGuardianPhone(e.target.value)}
-                    placeholder="10-digit guardian mobile"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
-                  />
-                </div>
-              </div>
+              )}
             </div>
 
             {/* Modal Buttons */}
-            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200">
               <button
                 type="button"
                 disabled={isSaving}
                 onClick={() => setIsAddOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl disabled:opacity-50"
+                className="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -1606,25 +1542,21 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
                 type="submit"
                 disabled={
                   isSaving ||
-                  !usernameRules.isValid ||
-                  (editingStudent
-                    ? password.trim().length > 0 && (!passwordRules.isValid || password.trim().length < 6)
-                    : !(
-                        (password.trim().length >= 6 && passwordRules.isValid) ||
-                        (!password.trim() && Boolean(generateDefaultStudentPassword(dateOfBirth, mobileNumber)))
-                      ))
+                  Boolean(liveDuplicateMatch) ||
+                  (Boolean(username.trim()) && !usernameRules.isValid) ||
+                  (password.trim().length > 0 && (!passwordRules.isValid || password.trim().length < 6))
                 }
-                className="px-6 py-2.5 bg-rose-900 hover:bg-rose-800 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-md shadow-rose-900/20 transition-all flex items-center gap-2"
+                className="px-5 py-2 bg-rose-900 hover:bg-rose-800 disabled:opacity-50 text-white rounded-lg text-xs font-semibold transition-colors flex items-center gap-2 cursor-pointer"
               >
                 {isSaving ? (
                   <>
                     <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
-                    <span>Saving to Supabase...</span>
+                    <span>Saving...</span>
                   </>
                 ) : editingStudent ? (
-                  'Update Student Record'
+                  'Save Changes'
                 ) : (
-                  'Complete Student Enrollment'
+                  'Enroll Student'
                 )}
               </button>
             </div>
@@ -1706,6 +1638,18 @@ export const StudentsManagerView: React.FC<StudentsManagerViewProps> = ({
         hodDeptId={hodDeptId}
         onSuccess={() => {
           setActionMessage({ type: 'success', text: 'Bulk student enrollment completed successfully.' });
+        }}
+      />
+
+      {/* Class-Wise Roster Verification & Quick Roll Number Modal */}
+      <ClassRosterVerifyModal
+        isOpen={isVerifyRosterOpen}
+        onClose={() => setIsVerifyRosterOpen(false)}
+        defaultDepartmentId={hodDeptId || (filterDept !== 'ALL' ? filterDept : undefined)}
+        defaultSemester={filterSem !== 'ALL' ? Number(filterSem) : 'ALL'}
+        lockedDepartmentId={hodDeptId}
+        onVerified={msg => {
+          setActionMessage({ type: 'success', text: msg });
         }}
       />
     </div>

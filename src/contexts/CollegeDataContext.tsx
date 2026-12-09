@@ -187,6 +187,18 @@ interface CollegeDataContextType {
   students: Student[];
   addStudent: (student: Omit<Student, 'id' | 'createdAt'>) => Promise<{ success: boolean; data?: Student; error?: string }>;
   updateStudent: (id: string, student: Partial<Student>) => Promise<{ success: boolean; error?: string }>;
+  verifyClassRoster: (params: {
+    studentIds: string[];
+    rollUpdates?: Record<string, string>;
+    classKey: string;
+    departmentId?: string;
+    programmeId?: string;
+    semesterNumber?: number;
+    admissionBatch?: string;
+    approvedById?: string;
+    approvedByName?: string;
+    notes?: string;
+  }) => Promise<{ success: boolean; updatedCount: number; error?: string }>;
   deleteStudent: (id: string) => Promise<{ success: boolean; error?: string }>;
 
   semesterEnrollments: SemesterEnrollment[];
@@ -219,6 +231,7 @@ interface CollegeDataContextType {
       courseGroupId?: string;
       targetFacultyId?: string;
       departmentId?: string;
+      assignmentRole?: 'PRIMARY' | 'CO_TEACHER';
       isProvisional?: boolean;
       proposedCourseCode?: string;
       courseName?: string;
@@ -278,7 +291,8 @@ interface CollegeDataContextType {
   submitAttendance: (
     classSessionId: string,
     records: { studentId: string; status: AttendanceStatus; remarks?: string }[],
-    topicCovered?: string
+    topicCovered?: string,
+    sessionOverride?: ClassSession
   ) => Promise<{ success: boolean; savedOffline?: boolean; error?: string }>;
 
   correctionRequests: AttendanceCorrectionRequest[];
@@ -1680,16 +1694,32 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const refreshFacultySubjectRequests = async () => {
     if (!user?.id || !isBrowserOnline() || !isSupabaseConfigured) return;
     try {
-      const [reqRes, histRes] = await Promise.all([
+      const [reqRes, histRes, assignRes, crsRes, offRes, grpRes] = await Promise.allSettled([
         facultySubjectService.getSubjectRequests(),
-        facultySubjectService.getAssignmentHistory()
+        facultySubjectService.getAssignmentHistory(),
+        facultyService.getAssignments(),
+        courseService.getCourses(),
+        courseService.getOfferings(),
+        courseService.getGroups()
       ]);
-      if (!reqRes.error && reqRes.data) {
-        const cleanReqs = reqRes.data.filter(r => !r.id.includes('demo') && !r.id.includes('sample'));
+      if (reqRes.status === 'fulfilled' && !reqRes.value.error && reqRes.value.data) {
+        const cleanReqs = reqRes.value.data.filter(r => !r.id.includes('demo') && !r.id.includes('sample'));
         setFacultySubjectRequests(cleanReqs);
       }
-      if (!histRes.error && histRes.data) {
-        setFacultyAssignmentHistory(histRes.data);
+      if (histRes.status === 'fulfilled' && !histRes.value.error && histRes.value.data) {
+        setFacultyAssignmentHistory(histRes.value.data);
+      }
+      if (assignRes.status === 'fulfilled' && !assignRes.value.error && assignRes.value.data) {
+        setFacultyAssignments(assignRes.value.data);
+      }
+      if (crsRes.status === 'fulfilled' && !crsRes.value.error && crsRes.value.data) {
+        setCourses(crsRes.value.data);
+      }
+      if (offRes.status === 'fulfilled' && !offRes.value.error && offRes.value.data) {
+        setCourseOfferings(offRes.value.data);
+      }
+      if (grpRes.status === 'fulfilled' && !grpRes.value.error && grpRes.value.data) {
+        setCourseGroups(grpRes.value.data);
       }
     } catch (err) {
       console.warn('Failed to refresh faculty subject requests:', err);
@@ -2255,6 +2285,77 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return { success: true };
   };
 
+  const verifyClassRoster = async (params: {
+    studentIds: string[];
+    rollUpdates?: Record<string, string>;
+    classKey: string;
+    departmentId?: string;
+    programmeId?: string;
+    semesterNumber?: number;
+    admissionBatch?: string;
+    approvedById?: string;
+    approvedByName?: string;
+    notes?: string;
+  }): Promise<{ success: boolean; updatedCount: number; error?: string }> => {
+    const nowIso = new Date().toISOString();
+    const rollUpdates = params.rollUpdates || {};
+    const targetIdSet = new Set(params.studentIds);
+    const updatesMap = new Map<string, Student>();
+    let firstError: string | undefined;
+
+    for (const id of targetIdSet) {
+      const existing = studentsRef.current.find(s => s.id === id) || students.find(s => s.id === id);
+      if (!existing) continue;
+      const nextRoll = rollUpdates[id] !== undefined ? rollUpdates[id].trim() : existing.rollNumber;
+      const patched: Partial<Student> = {
+        rollNumber: nextRoll,
+        rosterVerified: true,
+        rosterVerifiedAt: nowIso,
+        rosterVerifiedBy: toValidUuid(params.approvedById || '') || params.approvedById || undefined,
+        rosterVerifiedByName: params.approvedByName || 'Faculty'
+      };
+      const res = await studentService.updateStudent(id, patched);
+      if (!res.success && !firstError) {
+        firstError = res.error?.message || 'Could not update student record.';
+      }
+      updatesMap.set(id, {
+        ...existing,
+        ...patched
+      });
+    }
+
+    if (updatesMap.size > 0) {
+      studentsRef.current = studentsRef.current.map(s => updatesMap.get(s.id) || s);
+      setStudents(prev => prev.map(s => updatesMap.get(s.id) || s));
+    }
+
+    await studentService.saveClassRosterVerification({
+      classKey: params.classKey,
+      departmentId: params.departmentId,
+      programmeId: params.programmeId,
+      semesterNumber: params.semesterNumber,
+      admissionBatch: params.admissionBatch,
+      totalStudents: targetIdSet.size,
+      verifiedCount: updatesMap.size,
+      missingRollCount: 0,
+      approvedBy: params.approvedById,
+      approvedByName: params.approvedByName,
+      notes: params.notes
+    });
+
+    addAuditLog('VERIFY_CLASS_ROSTER', 'STUDENT_ROSTER', params.classKey, {
+      verifiedCount: updatesMap.size,
+      approvedByName: params.approvedByName,
+      departmentId: params.departmentId,
+      semesterNumber: params.semesterNumber
+    });
+
+    if (firstError && updatesMap.size === 0) {
+      return { success: false, updatedCount: 0, error: firstError };
+    }
+    return { success: true, updatedCount: updatesMap.size, error: firstError };
+  };
+
   const deleteStudent = async (id: string): Promise<{ success: boolean; error?: string }> => {
     try {
       const res = await studentService.deleteStudent(id);
@@ -2526,6 +2627,7 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       courseGroupId?: string;
       targetFacultyId?: string;
       departmentId?: string;
+      assignmentRole?: 'PRIMARY' | 'CO_TEACHER';
       isProvisional?: boolean;
       proposedCourseCode?: string;
       courseName?: string;
@@ -2546,7 +2648,7 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     let createdAssignmentId: string | undefined = undefined;
 
     let resolvedCourseId = approvalOptions?.courseId || existingReq.existingCourseId;
-    let resolvedOfferingId = approvalOptions?.courseOfferingId;
+    let resolvedOfferingId = approvalOptions?.courseOfferingId || existingReq.courseOfferingId;
     let resolvedGroupId = approvalOptions?.courseGroupId || existingReq.existingCourseGroupId;
     const targetFacultyId = approvalOptions?.targetFacultyId || existingReq.requestedByFacultyId || existingReq.requestedBy;
     const deptId = approvalOptions?.departmentId || existingReq.departmentId;
@@ -2662,6 +2764,7 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
 
     // Call database service with verified course / offering / group IDs
+    const assignedRole = approvalOptions?.assignmentRole || 'PRIMARY';
     const res = await facultySubjectService.reviewSubjectRequest(
       requestId,
       status as any,
@@ -2673,7 +2776,8 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         courseOfferingId: resolvedOfferingId,
         courseGroupId: resolvedGroupId,
         targetFacultyId,
-        departmentId: deptId
+        departmentId: deptId,
+        assignmentRole: assignedRole
       }
     );
 
@@ -2684,6 +2788,8 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       };
     }
 
+    const effectiveFacId = res.resolvedFacultyId || targetFacultyId;
+
     if (status === 'APPROVED' && resolvedGroupId) {
       // 4. Create active assignment in facultyAssignments
       const assignId = res.assignmentId || `fca-${Date.now()}`;
@@ -2691,17 +2797,26 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
       const newAssignment: FacultyCourseAssignment = {
         id: assignId,
-        facultyId: targetFacultyId,
+        facultyId: effectiveFacId,
         courseOfferingId: resolvedOfferingId,
         courseGroupId: resolvedGroupId,
-        assignmentRole: 'PRIMARY',
+        assignmentRole: assignedRole,
         startDate: today,
         isActive: true
       };
 
       // Add to facultyAssignments state (avoid duplicates)
       setFacultyAssignments(prev => {
-        const filtered = prev.filter(fa => !(fa.facultyId === targetFacultyId && fa.courseGroupId === resolvedGroupId));
+        const filtered = prev.filter(
+          fa =>
+            !(
+              (fa.facultyId === effectiveFacId ||
+                fa.facultyId === targetFacultyId ||
+                toValidUuid(fa.facultyId) === toValidUuid(effectiveFacId)) &&
+              (fa.courseGroupId === resolvedGroupId ||
+                toValidUuid(fa.courseGroupId) === toValidUuid(resolvedGroupId!))
+            )
+        );
         return [...filtered, newAssignment];
       });
 
@@ -2709,9 +2824,9 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const newHistory: FacultyAssignmentHistory = {
         id: `fah-${Date.now()}`,
         courseGroupId: resolvedGroupId,
-        facultyId: targetFacultyId,
+        facultyId: effectiveFacId,
         departmentId: deptId,
-        assignmentRole: 'PRIMARY',
+        assignmentRole: assignedRole,
         effectiveFrom: today,
         sourceRequestId: requestId,
         assignedBy: reviewerId,
@@ -2728,6 +2843,9 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           ? {
               ...r,
               status,
+              existingCourseId: resolvedCourseId || r.existingCourseId,
+              courseOfferingId: resolvedOfferingId || r.courseOfferingId,
+              existingCourseGroupId: resolvedGroupId || r.existingCourseGroupId,
               reviewedBy: reviewerId,
               reviewedByFacultyId: reviewerId,
               reviewedAt: now,
@@ -3114,9 +3232,12 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const submitAttendance = async (
     classSessionId: string,
     records: { studentId: string; status: AttendanceStatus; remarks?: string }[],
-    topicCovered?: string
+    topicCovered?: string,
+    sessionOverride?: ClassSession
   ): Promise<{ success: boolean; savedOffline?: boolean; error?: string }> => {
-    const targetSession = classSessions.find(s => s.id === classSessionId);
+    const targetSession =
+      sessionOverride ||
+      classSessions.find(s => sameEntityId(s.id, classSessionId));
     if (!targetSession) {
       return { success: false, error: 'Class session not found.' };
     }
@@ -3124,7 +3245,7 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const { matchedFac, effectiveFacultyId, effectiveDepartmentId } = resolveActorContext();
     const actorName = matchedFac?.fullName || user?.name || 'Faculty';
     const actorRole = activeRole || user?.activeRole || 'TEACHER';
-    const sessionOffering = courseOfferings.find(o => o.id === targetSession.courseOfferingId);
+    const sessionOffering = courseOfferings.find(o => sameEntityId(o.id, targetSession.courseOfferingId));
 
     const isPrivileged =
       actorRole === 'SUPER_ADMIN' ||
@@ -3141,13 +3262,25 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
       if (!user?.isDemoRole || matchedFac) {
         const isAssignedFaculty =
-          targetSession.facultyId === effectiveFacultyId ||
-          targetSession.substituteFacultyId === effectiveFacultyId ||
+          sameEntityId(targetSession.facultyId, effectiveFacultyId) ||
+          sameEntityId(targetSession.facultyId, user?.id) ||
+          sameEntityId(targetSession.substituteFacultyId, effectiveFacultyId) ||
+          sameEntityId(targetSession.substituteFacultyId, user?.id) ||
           facultyAssignments.some(
             fa =>
-              fa.facultyId === effectiveFacultyId &&
-              fa.courseGroupId === targetSession.courseGroupId &&
+              (sameEntityId(fa.facultyId, effectiveFacultyId) || sameEntityId(fa.facultyId, user?.id)) &&
+              sameEntityId(fa.courseGroupId, targetSession.courseGroupId) &&
               fa.isActive !== false
+          ) ||
+          facultySubjectRequests.some(
+            req =>
+              req.status === 'APPROVED' &&
+              (sameEntityId(req.requestedBy, effectiveFacultyId) ||
+                sameEntityId(req.requestedBy, user?.id) ||
+                sameEntityId(req.requestedByFacultyId, effectiveFacultyId) ||
+                sameEntityId(req.requestedByFacultyId, user?.id)) &&
+              (sameEntityId(req.existingCourseGroupId, targetSession.courseGroupId) ||
+                sameEntityId(req.courseOfferingId, targetSession.courseOfferingId))
           );
         if (!isAssignedFaculty) {
           return {
@@ -3730,9 +3863,10 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return fallbackSession;
   };
 
-  const getDailyScheduledClasses = (dateStr: string, filterFacultyId?: string, filterDepartmentId?: string) => {
-    const cleanDate = String(dateStr || '').slice(0, 10);
-    const d = cleanDate ? new Date(`${cleanDate}T00:00:00`) : new Date();
+  const getDailyScheduledClasses = useCallback(
+    (dateStr: string, filterFacultyId?: string, filterDepartmentId?: string) => {
+      const cleanDate = String(dateStr || '').slice(0, 10);
+      const d = cleanDate ? new Date(`${cleanDate}T00:00:00`) : new Date();
     const dayIndex = d.getDay(); // 0: Sun, 1: Mon, ... 6: Sat
     if (dayIndex === 0) {
       return [];
@@ -3864,12 +3998,24 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       });
     }
 
-    return results.sort((a, b) => {
-      const pA = a.period?.periodNumber ?? 99;
-      const pB = b.period?.periodNumber ?? 99;
-      return pA - pB;
-    });
-  };
+      return results.sort((a, b) => {
+        const pA = a.period?.periodNumber ?? 99;
+        const pB = b.period?.periodNumber ?? 99;
+        return pA - pB;
+      });
+    },
+    [
+      timetableEntries,
+      dailyScheduleOverrides,
+      timetablePeriods,
+      courseOfferings,
+      courses,
+      courseGroups,
+      courseCategories,
+      faculty,
+      classSessions
+    ]
+  );
 
   const submitBatchCorrectionRequest = async (
     sessionId: string,
@@ -4829,6 +4975,7 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       students,
       addStudent,
       updateStudent,
+      verifyClassRoster,
       deleteStudent,
       semesterEnrollments,
       studentCourseRegistrations,
@@ -4936,7 +5083,8 @@ export const CollegeDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       specialAttendanceRecords,
       getStudentAttendanceSummary,
       getCourseGroupRegisteredStudents,
-      getPendingAttendanceSessions
+      getPendingAttendanceSessions,
+      getDailyScheduledClasses
     ]
   );
 

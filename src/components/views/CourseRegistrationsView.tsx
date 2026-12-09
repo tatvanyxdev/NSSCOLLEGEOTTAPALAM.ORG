@@ -306,7 +306,11 @@ export const CourseRegistrationsView: React.FC = () => {
   // Clean up selectedStudentIds if scope shrinks
   useEffect(() => {
     const validIds = new Set(scopedStudents.map(s => s.id));
-    setSelectedStudentIds(prev => prev.filter(id => validIds.has(id)));
+    setSelectedStudentIds(prev => {
+      if (prev.length === 0) return prev;
+      const next = prev.filter(id => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
   }, [scopedStudents]);
 
   // Determine the single student to inspect in the Assigned Subjects drawer

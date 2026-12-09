@@ -6,6 +6,9 @@ import { StudentIndividualProfileView } from './StudentIndividualProfileView';
 import { DigitalIdModal } from '../student/DigitalIdModal';
 import { AttendanceCalculatorModal } from '../student/AttendanceCalculatorModal';
 import { PaginationBar } from '../common/PaginationBar';
+import { QuickRegisterStudentModal } from '../modals/QuickRegisterStudentModal';
+import { ClassRosterVerifyModal } from '../students/ClassRosterVerifyModal';
+import { can } from '../../config/permissions';
 import {
   ArrowDownUp,
   ArrowDown,
@@ -13,8 +16,10 @@ import {
   Calculator,
   Download,
   IdCard,
+  ListChecks,
   RotateCcw,
-  Search
+  Search,
+  UserPlus
 } from 'lucide-react';
 
 export type OnboardedSortField =
@@ -65,11 +70,7 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
     getStudentAttendanceSummary
   } = useCollegeData();
   const { activeRole } = useAuth();
-
-  // Strictly block Student role from accessing the institutional onboarded roster
-  if (activeRole === 'STUDENT') {
-    return <StudentIndividualProfileView />;
-  }
+  const canCreate = can(activeRole, 'students', 'create');
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -94,6 +95,8 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
   // Modals
   const [viewingIdStudent, setViewingIdStudent] = useState<Student | null>(null);
   const [calcStudentId, setCalcStudentId] = useState<string | null>(null);
+  const [isQuickRegisterOpen, setIsQuickRegisterOpen] = useState(false);
+  const [isVerifyRosterOpen, setIsVerifyRosterOpen] = useState(false);
 
   const deptMap = useMemo(() => {
     const map = new Map<string, (typeof departments)[number]>();
@@ -522,6 +525,10 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
     filterBatch !== 'ALL' ||
     filterStatus !== 'ALL';
 
+  if (activeRole === 'STUDENT') {
+    return <StudentIndividualProfileView />;
+  }
+
   return (
     <div className="space-y-5">
       {/* Header & Summary Strip */}
@@ -550,12 +557,32 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {can(activeRole, 'students', 'update') && (
+              <button
+                type="button"
+                onClick={() => setIsVerifyRosterOpen(true)}
+                className="px-4 py-2 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <ListChecks className="w-3.5 h-3.5" />
+                <span>Verify Class List</span>
+              </button>
+            )}
+            {canCreate && (
+              <button
+                type="button"
+                onClick={() => setIsQuickRegisterOpen(true)}
+                className="px-4 py-2 rounded-lg bg-rose-900 hover:bg-rose-800 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Quick Register</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleExportCsv}
               disabled={filteredAndSortedStudents.length === 0}
-              className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-rose-900 dark:hover:bg-rose-800 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-rose-800"
+              className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-rose-900 dark:hover:bg-rose-800 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-rose-800 cursor-pointer"
             >
               <Download className="w-4 h-4" />
               <span>Export CSV ({filteredAndSortedStudents.length})</span>
@@ -1060,6 +1087,21 @@ export const OnboardedStudentsDirectoryView: React.FC<OnboardedStudentsDirectory
           studentId={calcStudentId}
         />
       )}
+
+      {/* Quick Register Modal */}
+      <QuickRegisterStudentModal
+        isOpen={isQuickRegisterOpen}
+        onClose={() => setIsQuickRegisterOpen(false)}
+      />
+
+      {/* Class-Wise Roster Verification & Quick Roll Number Modal */}
+      <ClassRosterVerifyModal
+        isOpen={isVerifyRosterOpen}
+        onClose={() => setIsVerifyRosterOpen(false)}
+        defaultDepartmentId={filterDept !== 'ALL' ? filterDept : undefined}
+        defaultSemester={filterSem !== 'ALL' ? Number(filterSem) : 'ALL'}
+        defaultProgrammeId={filterProgramme}
+      />
     </div>
   );
 };

@@ -72,7 +72,10 @@ const CourseCategoriesView = lazyNamed(
   () => import('./components/views/CourseCategoriesView'),
   'CourseCategoriesView'
 );
-const CoursesMasterView = lazyNamed(
+const CoursesMasterView = lazyNamed<{
+  initialTab?: 'MY_COURSES' | 'ALL_COURSES';
+  onNavigate?: (tab: string) => void;
+}>(
   () => import('./components/views/CoursesMasterView'),
   'CoursesMasterView'
 );
@@ -180,6 +183,7 @@ const tabTitles: Record<string, string> = {
   departments: 'Departments',
   programmes: 'Programmes',
   'course-categories': 'Course Categories',
+  'my-courses': 'My Courses',
   courses: 'Courses Master',
   students: '1. Student Enrollment',
   'onboarded-students': 'Onboarded Students Directory',
@@ -368,8 +372,10 @@ const MainLayout: React.FC = () => {
           return <DashboardView onNavigate={setActiveTab} />;
         }
         return <CourseCategoriesView />;
+      case 'my-courses':
+        return <CoursesMasterView initialTab="MY_COURSES" onNavigate={setActiveTab} />;
       case 'courses':
-        return <CoursesMasterView />;
+        return <CoursesMasterView onNavigate={setActiveTab} />;
       case 'students':
         return (
           <StudentsManagerView
@@ -448,6 +454,7 @@ const MainLayout: React.FC = () => {
           onOpenNotifications={() => setIsNotificationOpen(true)}
           onOpenSearch={() => setIsSearchOpen(true)}
           onOpenMaintenance={() => setActiveTab('settings')}
+          onNavigate={setActiveTab}
         />
 
         {/* Scrollable View Area */}

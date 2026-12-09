@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useCollegeData } from '../../contexts/CollegeDataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { TeacherAddSubjectModal } from './TeacherAddSubjectModal';
-import { toValidUuid } from '../../lib/uuidMapping';
+import { resolveTeacherAssignedCourses, sameEntityId } from '../../utils/teacherCourses';
 import {
   BookOpen,
   Plus,
@@ -12,21 +12,14 @@ import {
   XCircle,
   Users,
   CalendarCheck,
-  MessageSquare
+  MessageSquare,
+  RefreshCw
 } from 'lucide-react';
 
 interface TeacherSubjectsCardProps {
   onNavigateToAttendance?: () => void;
   onMarkSubject?: (courseOfferingId: string, courseGroupId: string) => void;
 }
-
-const sameId = (a?: string | null, b?: string | null): boolean => {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const ua = toValidUuid(a);
-  const ub = toValidUuid(b);
-  return Boolean(ua && ub && ua === ub);
-};
 
 export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
   onNavigateToAttendance,
@@ -47,80 +40,62 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
 
   const { user } = useAuth();
 
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [activeTab, setActiveTab] = useState<'APPROVED' | 'PENDING' | 'REJECTED'>('APPROVED');
+
   useEffect(() => {
     refreshFacultySubjectRequests();
   }, [user?.id]);
 
-  const currentFaculty = useMemo(() => {
-    return (
-      faculty.find(
-        f =>
-          sameId(f.id, user?.id) ||
-          (f.email && user?.email && f.email.toLowerCase() === user.email.toLowerCase()) ||
-          (f.username && user?.name && f.username.toLowerCase() === user.name.toLowerCase())
-      ) || null
-    );
-  }, [faculty, user]);
+  const handleRefresh = async () => {
+    setIsRefreshing(true);
+    try {
+      await refreshFacultySubjectRequests();
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
-  const teacherId = currentFaculty?.id || user?.id || '';
-
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<'APPROVED' | 'PENDING' | 'REJECTED'>('APPROVED');
-
-  const approvedAssignments = useMemo(() => {
-    if (!teacherId) return [];
-    const myAssignments = facultyAssignments.filter(
-      fa => sameId(fa.facultyId, teacherId) && fa.isActive !== false
-    );
-
-    return myAssignments.map(fa => {
-      const group = courseGroups.find(g => sameId(g.id, fa.courseGroupId));
-      const offering = courseOfferings.find(
-        o => sameId(o.id, fa.courseOfferingId) || sameId(o.id, group?.courseOfferingId)
-      );
-      const course = courses.find(c => sameId(c.id, offering?.courseId));
-      const category = courseCategories.find(cat => sameId(cat.id, course?.categoryId));
-      const dept = departments.find(d => sameId(d.id, course?.departmentId));
-
-      const activeStudentIds = new Set<string>();
-      studentCourseRegistrations.forEach(r => {
-        const regStatus = String(r.status || (r as any).registrationStatus || 'REGISTERED').toUpperCase();
-        if (['DROPPED', 'CANCELLED', 'REJECTED'].includes(regStatus)) return;
-        const matchesGroup = fa.courseGroupId ? sameId(r.courseGroupId, fa.courseGroupId) : false;
-        const matchesOfferingFallback = !fa.courseGroupId && fa.courseOfferingId && sameId(r.courseOfferingId, fa.courseOfferingId);
-        if (matchesGroup || matchesOfferingFallback) {
-          activeStudentIds.add(r.studentId);
-        }
-      });
-      const studentCount = activeStudentIds.size;
-
-      return {
-        assignment: fa,
-        group,
-        offering,
-        course,
-        category,
-        dept,
-        studentCount
-      };
+  const { matchesActor, assignedCourses } = useMemo(() => {
+    return resolveTeacherAssignedCourses({
+      user,
+      faculty,
+      facultyAssignments,
+      facultySubjectRequests,
+      courses,
+      courseOfferings,
+      courseGroups,
+      courseCategories,
+      departments,
+      studentCourseRegistrations
     });
-  }, [teacherId, facultyAssignments, courseGroups, courseOfferings, courses, courseCategories, departments, studentCourseRegistrations]);
+  }, [
+    user,
+    faculty,
+    facultyAssignments,
+    facultySubjectRequests,
+    courses,
+    courseOfferings,
+    courseGroups,
+    courseCategories,
+    departments,
+    studentCourseRegistrations
+  ]);
 
   const pendingRequests = useMemo(() => {
-    if (!teacherId) return [];
     return facultySubjectRequests.filter(
-      r => (sameId(r.requestedBy, teacherId) || sameId(r.requestedByFacultyId, teacherId)) && r.status === 'PENDING'
+      r => (matchesActor(r.requestedBy) || matchesActor(r.requestedByFacultyId)) && r.status === 'PENDING'
     );
-  }, [teacherId, facultySubjectRequests]);
+  }, [matchesActor, facultySubjectRequests]);
 
   const rejectedOrChangedRequests = useMemo(() => {
-    if (!teacherId) return [];
     return facultySubjectRequests.filter(
       r =>
-        (sameId(r.requestedBy, teacherId) || sameId(r.requestedByFacultyId, teacherId)) &&
+        (matchesActor(r.requestedBy) || matchesActor(r.requestedByFacultyId)) &&
         (r.status === 'REJECTED' || r.status === 'NEEDS_CHANGES' || r.status === 'RETURNED')
     );
-  }, [teacherId, facultySubjectRequests]);
+  }, [matchesActor, facultySubjectRequests]);
 
   return (
     <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
@@ -129,14 +104,14 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
         <div className="flex items-center gap-2.5 min-w-0">
           <BookOpen className="w-4 h-4 text-slate-600 shrink-0" />
           <div className="min-w-0">
-            <h3 className="text-sm font-bold text-slate-900 truncate">My Teaching Subjects</h3>
+            <h3 className="text-sm font-bold text-slate-900 truncate">My Courses</h3>
             <p className="text-xs text-slate-500">
-              <span className="tabular-nums">{approvedAssignments.length} assigned</span>
+              <span className="tabular-nums">{assignedCourses.length} added to profile</span>
               {pendingRequests.length > 0 && (
                 <>
                   <span aria-hidden="true"> · </span>
                   <span className="text-amber-700 font-medium tabular-nums">
-                    {pendingRequests.length} pending review
+                    {pendingRequests.length} pending HOD approval
                   </span>
                 </>
               )}
@@ -144,14 +119,26 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsAddModalOpen(true)}
-          className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>Add Subject</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={isRefreshing}
+            title="Sync approved courses"
+            className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 cursor-pointer transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsAddModalOpen(true)}
+            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Course</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter Tabs */}
@@ -167,7 +154,7 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
             }`}
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>Approved ({approvedAssignments.length})</span>
+            <span>My Courses ({assignedCourses.length})</span>
           </button>
 
           <button
@@ -204,11 +191,11 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
       <div>
         {activeTab === 'APPROVED' && (
           <div>
-            {approvedAssignments.length === 0 ? (
+            {assignedCourses.length === 0 ? (
               <div className="text-center py-6 px-4">
-                <p className="text-xs font-semibold text-slate-700">No subjects assigned yet.</p>
+                <p className="text-xs font-semibold text-slate-700">No courses added to your profile yet.</p>
                 <p className="text-xs text-slate-500 mt-0.5 mb-3">
-                  Request your teaching courses so you can take attendance directly from the dashboard.
+                  Request your teaching courses; once approved by HOD, they will appear here automatically.
                 </p>
                 <button
                   type="button"
@@ -216,61 +203,59 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Request Subject</span>
+                  <span>Request Course</span>
                 </button>
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {approvedAssignments.map(({ assignment, group, offering, course, category, studentCount }) => {
-                  const courseType = category?.code || 'MAJOR';
-
-                  return (
-                    <div
-                      key={assignment.id}
-                      className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50/70 transition-colors"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="font-mono text-xs font-bold text-slate-900">
-                            {course?.courseCode || 'N/A'}
-                          </span>
-                          <span className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
-                            {course?.courseTitle || 'Course Title'}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2">
-                          <span>{category?.name || courseType}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{group?.groupName || 'Batch A'}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{group?.room || 'LH-101'}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1 tabular-nums">
-                            <Users className="w-3 h-3" />
-                            {studentCount} students
-                          </span>
-                        </p>
+                {assignedCourses.map(item => (
+                  <div
+                    key={item.key}
+                    className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50/70 transition-colors"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-mono text-xs font-bold text-slate-900">
+                          {item.courseCode}
+                        </span>
+                        <span className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
+                          {item.courseTitle}
+                        </span>
                       </div>
-
-                      {(onMarkSubject || onNavigateToAttendance) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (onMarkSubject && offering?.id && group?.id) {
-                              onMarkSubject(offering.id, group.id);
-                            } else if (onNavigateToAttendance) {
-                              onNavigateToAttendance();
-                            }
-                          }}
-                          className="self-start sm:self-auto px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                        >
-                          <CalendarCheck className="w-3.5 h-3.5" />
-                          <span>Mark</span>
-                        </button>
-                      )}
+                      <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2">
+                        <span>{item.categoryLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>Sem {item.semesterNumber}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{item.groupName}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{item.room}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 tabular-nums">
+                          <Users className="w-3 h-3" />
+                          {item.studentCount} students
+                        </span>
+                      </p>
                     </div>
-                  );
-                })}
+
+                    {(onMarkSubject || onNavigateToAttendance) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onMarkSubject && item.offering?.id && item.group?.id) {
+                            onMarkSubject(item.offering.id, item.group.id);
+                          } else if (onNavigateToAttendance) {
+                            onNavigateToAttendance();
+                          }
+                        }}
+                        className="self-start sm:self-auto px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                      >
+                        <CalendarCheck className="w-3.5 h-3.5" />
+                        <span>Mark</span>
+                      </button>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -280,11 +265,11 @@ export const TeacherSubjectsCard: React.FC<TeacherSubjectsCardProps> = ({
           <div className="divide-y divide-slate-100">
             {pendingRequests.length === 0 ? (
               <div className="text-center py-6 px-4 text-xs text-slate-500">
-                No pending subject requests.
+                No pending course requests.
               </div>
             ) : (
               pendingRequests.map(req => {
-                const dept = departments.find(d => d.id === req.departmentId);
+                const dept = departments.find(d => sameEntityId(d.id, req.departmentId));
                 return (
                   <div key={req.id} className="px-4 py-3 flex items-start justify-between gap-3">
                     <div className="min-w-0">

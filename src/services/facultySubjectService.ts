@@ -181,8 +181,9 @@ export const facultySubjectService = {
       courseGroupId?: string;
       targetFacultyId?: string;
       departmentId?: string;
+      assignmentRole?: 'PRIMARY' | 'CO_TEACHER';
     }
-  ): Promise<{ success: boolean; error: Error | null; assignmentId?: string }> {
+  ): Promise<{ success: boolean; error: Error | null; assignmentId?: string; resolvedFacultyId?: string }> {
     try {
       const validReqId = toValidUuid(requestId) || requestId;
       const validReviewerId = (await safeFacultyId(reviewerId)) || toValidUuid(reviewerId) || reviewerId;
@@ -204,6 +205,9 @@ export const facultySubjectService = {
         review_notes: reviewNotes.trim() || null,
         updated_at: now
       };
+      if (approvalOptions?.courseId) {
+        updatePayload.existing_course_id = toValidUuid(approvalOptions.courseId) || approvalOptions.courseId;
+      }
       if (approvalOptions?.courseOfferingId) {
         updatePayload.course_offering_id = toValidUuid(approvalOptions.courseOfferingId) || approvalOptions.courseOfferingId;
       }
@@ -225,47 +229,86 @@ export const facultySubjectService = {
       if (updateRes.error) throw updateRes.error;
 
       let createdAssignmentId: string | undefined = undefined;
+      let resolvedFacUuid: string | undefined = undefined;
 
       // If approved, create active faculty_course_assignment and assignment_history
       if (status === 'APPROVED' && approvalOptions) {
-        const { courseOfferingId, courseGroupId, targetFacultyId, departmentId } = approvalOptions;
+        const { courseOfferingId, courseGroupId, targetFacultyId, departmentId, assignmentRole } = approvalOptions;
 
         if (courseGroupId && targetFacultyId) {
-          const verifiedFacId = (await safeFacultyId(targetFacultyId)) || toValidUuid(targetFacultyId) || targetFacultyId;
-          const verifiedOffId = courseOfferingId
-            ? (await safeOfferingId(courseOfferingId)) || toValidUuid(courseOfferingId) || courseOfferingId
-            : null;
-          const verifiedGrpId = (await safeGroupId(courseGroupId)) || toValidUuid(courseGroupId) || courseGroupId;
+          let verifiedFacId = await safeFacultyId(targetFacultyId);
+          if (!verifiedFacId) {
+            const candidateUuid = toValidUuid(targetFacultyId) || targetFacultyId;
+            const { data: matchedFac } = await supabase
+              .from('faculty')
+              .select('id')
+              .or(`id.eq.${candidateUuid},auth_user_id.eq.${candidateUuid}`)
+              .limit(1)
+              .maybeSingle();
+            if (matchedFac?.id) verifiedFacId = matchedFac.id;
+          }
+          verifiedFacId = verifiedFacId || toValidUuid(targetFacultyId) || targetFacultyId;
+          resolvedFacUuid = verifiedFacId;
+
+          let verifiedOffId = courseOfferingId ? await safeOfferingId(courseOfferingId) : null;
+          if (!verifiedOffId && courseOfferingId) {
+            const offUuid = toValidUuid(courseOfferingId) || courseOfferingId;
+            const { data: foundOff } = await supabase.from('course_offerings').select('id').eq('id', offUuid).maybeSingle();
+            if (foundOff?.id) verifiedOffId = foundOff.id;
+          }
+
+          let verifiedGrpId = await safeGroupId(courseGroupId);
+          if (!verifiedGrpId) {
+            const grpUuid = toValidUuid(courseGroupId) || courseGroupId;
+            const { data: foundGrp } = await supabase.from('course_groups').select('id').eq('id', grpUuid).maybeSingle();
+            if (foundGrp?.id) verifiedGrpId = foundGrp.id;
+          }
+          verifiedGrpId = verifiedGrpId || toValidUuid(courseGroupId) || courseGroupId;
+
           const verifiedDeptId = departmentId
             ? (await safeDepartmentId(departmentId)) || toValidUuid(departmentId) || departmentId
             : null;
 
-          // 1. Insert into faculty_course_assignments
-          const assignPayload: any = {
-            faculty_id: toValidUuid(verifiedFacId) || verifiedFacId,
-            course_offering_id: verifiedOffId ? toValidUuid(verifiedOffId) || verifiedOffId : null,
-            course_group_id: toValidUuid(verifiedGrpId) || verifiedGrpId,
-            assignment_role: 'PRIMARY',
-            start_date: now.split('T')[0],
-            is_active: true
-          };
+          // Check if an active assignment already exists for this faculty & group
+          const { data: existingAssign } = await supabase
+            .from('faculty_course_assignments')
+            .select('id')
+            .eq('faculty_id', verifiedFacId)
+            .eq('course_group_id', verifiedGrpId)
+            .eq('is_active', true)
+            .limit(1)
+            .maybeSingle();
 
-          const { data: assignData, error: assignErr } = await resilientInsert(
-            'faculty_course_assignments',
-            assignPayload,
-            true
-          );
-          if (assignErr) throw assignErr;
-          if (assignData?.id) createdAssignmentId = assignData.id;
+          if (existingAssign?.id) {
+            createdAssignmentId = existingAssign.id;
+          } else {
+            // 1. Insert into faculty_course_assignments
+            const assignPayload: any = {
+              faculty_id: verifiedFacId,
+              course_offering_id: verifiedOffId || null,
+              course_group_id: verifiedGrpId,
+              assignment_role: assignmentRole || 'PRIMARY',
+              start_date: now.split('T')[0],
+              is_active: true
+            };
+
+            const { data: assignData, error: assignErr } = await resilientInsert(
+              'faculty_course_assignments',
+              assignPayload,
+              true
+            );
+            if (assignErr) throw assignErr;
+            if (assignData?.id) createdAssignmentId = assignData.id;
+          }
 
           // 2. Insert into faculty_assignment_history
           const historyPayload: any = {
-            course_group_id: toValidUuid(verifiedGrpId) || verifiedGrpId,
-            course_offering_id: verifiedOffId ? toValidUuid(verifiedOffId) || verifiedOffId : null,
-            faculty_id: toValidUuid(verifiedFacId) || verifiedFacId,
+            course_group_id: verifiedGrpId,
+            course_offering_id: verifiedOffId || null,
+            faculty_id: verifiedFacId,
             faculty_auth_user_id: authUserId,
             department_id: verifiedDeptId ? toValidUuid(verifiedDeptId) || verifiedDeptId : null,
-            assignment_role: 'PRIMARY',
+            assignment_role: assignmentRole || 'PRIMARY',
             effective_from: now.split('T')[0],
             source_request_id: toValidUuid(validReqId) || null,
             assigned_by: toValidUuid(validReviewerId) || validReviewerId,
@@ -290,7 +333,7 @@ export const facultySubjectService = {
         });
       } catch {}
 
-      return { success: true, error: null, assignmentId: createdAssignmentId };
+      return { success: true, error: null, assignmentId: createdAssignmentId, resolvedFacultyId: resolvedFacUuid };
     } catch (err: any) {
       console.warn('Supabase facultySubjectService.reviewSubjectRequest fallback:', err?.message || err);
       return { success: false, error: err };

@@ -156,6 +156,10 @@ export const studentService = {
       if (student.guardianPhone !== undefined) payload.guardian_phone = student.guardianPhone?.trim() || null;
       if (student.address !== undefined) payload.address = student.address?.trim() || null;
       if (student.status !== undefined) payload.status = student.status;
+      if (student.rosterVerified !== undefined) payload.roster_verified = Boolean(student.rosterVerified);
+      if (student.rosterVerifiedAt !== undefined) payload.roster_verified_at = student.rosterVerifiedAt || null;
+      if (student.rosterVerifiedBy !== undefined) payload.roster_verified_by = student.rosterVerifiedBy || null;
+      if (student.rosterVerifiedByName !== undefined) payload.roster_verified_by_name = student.rosterVerifiedByName || null;
 
       const validId = toValidUuid(id) || id;
       const { error } = await resilientUpdate('students', validId, payload);
@@ -301,6 +305,51 @@ export const studentService = {
       console.warn('Supabase studentService.deleteRegistration fallback:', err?.message || err);
       // Return success true so UI registration removal is never blocked
       return { success: true, error: null };
+    }
+  },
+
+  async saveClassRosterVerification(params: {
+    classKey: string;
+    departmentId?: string;
+    programmeId?: string;
+    semesterNumber?: number;
+    admissionBatch?: string;
+    totalStudents: number;
+    verifiedCount: number;
+    missingRollCount: number;
+    approvedBy?: string;
+    approvedByName?: string;
+    notes?: string;
+  }): Promise<{ success: boolean; error?: string }> {
+    try {
+      const deptUuid = params.departmentId ? await safeDepartmentId(params.departmentId) : null;
+      const progUuid = params.programmeId ? await safeProgrammeId(params.programmeId) : null;
+      const nowIso = new Date().toISOString();
+      const payload = {
+        class_key: params.classKey,
+        department_id: deptUuid,
+        programme_id: progUuid,
+        semester_number: params.semesterNumber ?? null,
+        admission_batch: params.admissionBatch || null,
+        total_students: params.totalStudents,
+        verified_count: params.verifiedCount,
+        missing_roll_count: params.missingRollCount,
+        approved_by: toValidUuid(params.approvedBy || '') || null,
+        approved_by_name: params.approvedByName || 'Faculty',
+        approved_at: nowIso,
+        notes: params.notes || null,
+        updated_at: nowIso
+      };
+      const { error } = await resilientUpsert('class_roster_verifications', [payload], {
+        onConflict: 'class_key'
+      });
+      if (error) {
+        console.warn('class_roster_verifications upsert warning:', error.message);
+      }
+      return { success: true };
+    } catch (err: any) {
+      console.warn('saveClassRosterVerification fallback:', err?.message || err);
+      return { success: true };
     }
   }
 };

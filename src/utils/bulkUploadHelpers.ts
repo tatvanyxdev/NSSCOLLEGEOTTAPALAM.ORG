@@ -1,5 +1,16 @@
 import type ExcelJS from 'exceljs';
-import { Department, CourseCategory, Student } from '../types';
+import {
+  Department,
+  CourseCategory,
+  Student,
+  Faculty,
+  Course,
+  CourseOffering,
+  CourseGroup,
+  TimetablePeriod,
+  TimetableEntry,
+  DayOfWeek
+} from '../types';
 import { findDuplicateStudent } from './studentDuplicateCheck';
 
 export interface ParsedStudentRow {
@@ -42,6 +53,37 @@ export interface ParsedCourseRow {
   semester: number;
   theoryHours: number;
   practicalHours: number;
+  isValid: boolean;
+  errors: string[];
+}
+
+export interface ParsedTimetableRow {
+  rowIndex: number;
+  dayRaw: string;
+  dayOfWeek?: DayOfWeek;
+  periodRaw: string;
+  matchedPeriodId?: string;
+  matchedPeriodNumber?: number;
+  matchedPeriodLabel?: string;
+  courseQuery: string;
+  matchedCourseId?: string;
+  matchedCourseCode?: string;
+  matchedCourseTitle?: string;
+  departmentQuery: string;
+  matchedDepartmentId?: string;
+  matchedDepartmentName?: string;
+  matchedDepartmentCode?: string;
+  groupName: string;
+  semester: number;
+  academicYear: string;
+  facultyPenRaw: string;
+  matchedFacultyId?: string;
+  matchedFacultyName?: string;
+  matchedFacultyPen?: string;
+  room: string;
+  hasExplicitRoom: boolean;
+  existingSlotId?: string;
+  conflictNote?: string;
   isValid: boolean;
   errors: string[];
 }
@@ -241,8 +283,10 @@ const parseCsvTextToRows = (text: string): Record<string, string>[] => {
   for (let r = 0; r < Math.min(5, rows.length - 1); r++) {
     const joined = rows[r].map(c => c.toLowerCase().replace(/[^a-z0-9]/g, '')).join('|');
     if (
-      (joined.includes('fullname') || joined.includes('name') || joined.includes('coursecode')) &&
-      (joined.includes('email') || joined.includes('mobile') || joined.includes('admission') || joined.includes('department') || joined.includes('coursetitle'))
+      ((joined.includes('fullname') || joined.includes('name') || joined.includes('coursecode')) &&
+        (joined.includes('email') || joined.includes('mobile') || joined.includes('admission') || joined.includes('department') || joined.includes('coursetitle'))) ||
+      ((joined.includes('dayofweek') || joined.includes('day') || joined.includes('weekday')) &&
+        (joined.includes('period') || joined.includes('pen') || joined.includes('coursecode')))
     ) {
       headerIdx = r;
       break;
@@ -301,16 +345,26 @@ const readSpreadsheetRows = async (file: File): Promise<Record<string, string>[]
     });
     if (cellLabels.length >= 2) {
       const joined = cellLabels.join('|');
+      const isTimetableHeader =
+        (joined.includes('dayofweek') || joined.includes('day') || joined.includes('weekday')) &&
+        (joined.includes('period') || joined.includes('pen') || joined.includes('coursecode'));
       if (
         joined.includes('fullname') ||
         joined.includes('email') ||
         joined.includes('mobile') ||
         joined.includes('department') ||
         joined.includes('coursecode') ||
+        isTimetableHeader ||
         rNum === 1
       ) {
         headerRowNumber = rNum;
-        if (joined.includes('fullname') || joined.includes('email') || joined.includes('department') || joined.includes('coursecode')) {
+        if (
+          joined.includes('fullname') ||
+          joined.includes('email') ||
+          joined.includes('department') ||
+          joined.includes('coursecode') ||
+          isTimetableHeader
+        ) {
           break;
         }
       }
@@ -982,3 +1036,638 @@ export const downloadCourseExcelTemplate = async (
 
   await downloadExcelWorkbook(wb, 'NSS_Course_Addition_Bulk_Template.xlsx');
 };
+
+const DAY_ALIAS_MAP: Record<string, DayOfWeek> = {
+  monday: 'MONDAY',
+  mon: 'MONDAY',
+  '1': 'MONDAY',
+  tuesday: 'TUESDAY',
+  tue: 'TUESDAY',
+  tues: 'TUESDAY',
+  '2': 'TUESDAY',
+  wednesday: 'WEDNESDAY',
+  wed: 'WEDNESDAY',
+  weds: 'WEDNESDAY',
+  '3': 'WEDNESDAY',
+  thursday: 'THURSDAY',
+  thu: 'THURSDAY',
+  thur: 'THURSDAY',
+  thurs: 'THURSDAY',
+  '4': 'THURSDAY',
+  friday: 'FRIDAY',
+  fri: 'FRIDAY',
+  '5': 'FRIDAY',
+  saturday: 'SATURDAY',
+  sat: 'SATURDAY',
+  '6': 'SATURDAY'
+};
+
+export const normalizeTimetableDay = (raw: string): DayOfWeek | undefined => {
+  const cleaned = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!cleaned) return undefined;
+  if (DAY_ALIAS_MAP[cleaned]) return DAY_ALIAS_MAP[cleaned];
+  const prefixMatch = Object.entries(DAY_ALIAS_MAP).find(
+    ([alias]) => alias.length >= 3 && (cleaned.startsWith(alias) || alias.startsWith(cleaned))
+  );
+  return prefixMatch?.[1];
+};
+
+const isTimetablePeriodMatch = (entryPeriodId: string, p: TimetablePeriod): boolean => {
+  if (!entryPeriodId || !p) return false;
+  if (entryPeriodId === p.id) return true;
+  if (p.periodNumber >= 1 && p.periodNumber <= 5) {
+    if (
+      entryPeriodId === `period-${p.periodNumber}` ||
+      entryPeriodId === `00000000-0000-0000-0000-00000000000${p.periodNumber}`
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+export const findTimetablePeriodFromInput = (
+  raw: string,
+  periods: TimetablePeriod[]
+): { period?: TimetablePeriod; isBreakError?: boolean } => {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return {};
+
+  const lower = cleaned.toLowerCase();
+  const compact = lower.replace(/[^a-z0-9]/g, '');
+
+  // Check explicit break string
+  if (lower.includes('lunch') || lower.includes('break')) {
+    return { isBreakError: true };
+  }
+
+  const nonBreak = periods.filter(p => !p.isBreak);
+
+  // 1. Direct ID or exact label match
+  const exact = nonBreak.find(
+    p =>
+      p.id.toLowerCase() === lower ||
+      p.label.toLowerCase() === lower ||
+      p.label.toLowerCase().replace(/[^a-z0-9]/g, '') === compact
+  );
+  if (exact) return { period: exact };
+
+  // 2. Match period number: "1", "P1", "Period 1", "1st", "Period-2"
+  const numMatch =
+    lower.match(/^p(?:eriod)?\s*[-_:]?\s*(\d+)$/i) ||
+    lower.match(/^(\d+)(?:st|nd|rd|th)?$/i) ||
+    lower.match(/\bperiod\s*(\d+)\b/i) ||
+    lower.match(/\b(\d+)\b/);
+  if (numMatch) {
+    const pNum = parseInt(numMatch[1], 10);
+    const byNum = nonBreak.find(p => p.periodNumber === pNum);
+    if (byNum) return { period: byNum };
+    const breakMatch = periods.find(p => p.isBreak && p.periodNumber === pNum);
+    if (breakMatch) return { isBreakError: true };
+  }
+
+  // 3. Partial label / time range match (e.g. "09:30")
+  const byPartial = nonBreak.find(
+    p => p.label.toLowerCase().includes(lower) || p.startTime.toLowerCase() === lower
+  );
+  if (byPartial) return { period: byPartial };
+
+  return {};
+};
+
+export const getFacultyPenDisplay = (f: Faculty): string => {
+  return (f.employeeCode || f.employeeId || '').trim();
+};
+
+export const findFacultyByPenNumber = (
+  penRaw: string,
+  facultyList: Faculty[]
+): Faculty | undefined => {
+  const trimmed = String(penRaw || '').trim();
+  if (!trimmed) return undefined;
+
+  // Support "PEN-2026-101 - Dr. Anitha" or "PEN-2026-101 (Dr. Anitha)" if copied from dropdown/reference
+  const candidateToken = trimmed.split(/\s+[-–(]\s+/)[0]?.trim() || trimmed;
+  const upperExact = trimmed.toUpperCase();
+  const tokenUpper = candidateToken.toUpperCase();
+  const compact = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const compactTarget = compact(candidateToken);
+
+  // 1. Exact match on employeeCode or employeeId
+  const exact = facultyList.find(f => {
+    const code = (f.employeeCode || '').trim().toUpperCase();
+    const empId = (f.employeeId || '').trim().toUpperCase();
+    return (
+      (code && (code === upperExact || code === tokenUpper)) ||
+      (empId && (empId === upperExact || empId === tokenUpper))
+    );
+  });
+  if (exact) return exact;
+
+  // 2. Compact alphanumeric match (handles missing hyphens/spaces, e.g. "PEN2026101" vs "PEN-2026-101")
+  if (compactTarget.length >= 2) {
+    const compactMatch = facultyList.find(f => {
+      const codeCompact = compact(f.employeeCode || '');
+      const empIdCompact = compact(f.employeeId || '');
+      return (
+        (codeCompact && codeCompact === compactTarget) ||
+        (empIdCompact && empIdCompact === compactTarget)
+      );
+    });
+    if (compactMatch) return compactMatch;
+  }
+
+  return undefined;
+};
+
+export const findCourseForTimetable = (
+  query: string,
+  courses: Course[],
+  preferredDeptId?: string
+): Course | undefined => {
+  const cleaned = String(query || '').trim();
+  if (!cleaned) return undefined;
+
+  const upper = cleaned.toUpperCase();
+  const compact = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const targetCompact = compact(cleaned);
+
+  // Support "CS101 - Foundations of Programming" if user copied label
+  const leadingCode = cleaned.split(/\s+[-–:]\s+/)[0]?.trim().toUpperCase() || upper;
+  const leadingCompact = compact(leadingCode);
+
+  const activeCourses = courses.filter(c => c.isActive !== false);
+  const candidates = activeCourses.length > 0 ? activeCourses : courses;
+
+  // Prefer matches within preferredDeptId first
+  const ordered = preferredDeptId
+    ? [
+        ...candidates.filter(c => c.departmentId === preferredDeptId),
+        ...candidates.filter(c => c.departmentId !== preferredDeptId)
+      ]
+    : candidates;
+
+  // 1. Exact course code
+  const byCode = ordered.find(
+    c =>
+      c.courseCode.trim().toUpperCase() === upper ||
+      c.courseCode.trim().toUpperCase() === leadingCode ||
+      compact(c.courseCode) === targetCompact ||
+      compact(c.courseCode) === leadingCompact
+  );
+  if (byCode) return byCode;
+
+  // 2. Exact course title
+  const byTitle = ordered.find(
+    c =>
+      c.courseTitle.trim().toUpperCase() === upper ||
+      compact(c.courseTitle) === targetCompact
+  );
+  return byTitle;
+};
+
+/**
+ * Parse uploaded Timetable Excel (.xlsx) or CSV file with PEN-based Faculty assignment
+ */
+export const parseTimetableExcelFile = async (params: {
+  file: File;
+  departments: Department[];
+  courses: Course[];
+  courseOfferings: CourseOffering[];
+  courseGroups: CourseGroup[];
+  faculty: Faculty[];
+  periods: TimetablePeriod[];
+  existingEntries: TimetableEntry[];
+  hodDeptId?: string;
+  defaultAcademicYear?: string;
+}): Promise<{ rows: ParsedTimetableRow[]; totalRows: number; validCount: number; errorCount: number }> => {
+  const {
+    file,
+    departments,
+    courses,
+    courseOfferings,
+    courseGroups,
+    faculty,
+    periods,
+    existingEntries,
+    hodDeptId,
+    defaultAcademicYear = '2026-27'
+  } = params;
+
+  const rawRows = await readSpreadsheetRows(file);
+
+  const seenGroupSlots = new Map<string, number>();
+  const seenFacultySlots = new Map<string, number>();
+  const seenRoomSlots = new Map<string, number>();
+
+  const rows: ParsedTimetableRow[] = rawRows.map((raw, idx) => {
+    const rowNum = idx + 2;
+    const normalized: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      normalized[normalizeKey(k)] = String(v ?? '').trim();
+    }
+
+    const dayRaw = pickNormalizedValue(
+      normalized,
+      ['dayofweek', 'day', 'weekday', 'dayname'],
+      k => k.includes('day')
+    );
+
+    const periodRaw = pickNormalizedValue(
+      normalized,
+      ['periodnumber15', 'periodnumber', 'periodno', 'period', 'slot', 'hour', 'periodlabel'],
+      k => k.includes('period') || k === 'hour'
+    );
+
+    const courseQuery = pickNormalizedValue(
+      normalized,
+      ['coursecode', 'subjectcode', 'papercode', 'course', 'subject', 'coursetitle', 'coursename', 'subjectname'],
+      k => k.includes('coursecode') || k.includes('subjectcode') || k === 'course' || k === 'subject'
+    );
+
+    const facultyPenRaw = pickNormalizedValue(
+      normalized,
+      ['facultypennumber', 'facultypen', 'pennumber', 'penno', 'pen', 'employeecode', 'employeeid', 'teacherpen'],
+      k => k.includes('pen') || k.includes('employeecode') || k.includes('employeeid')
+    );
+
+    const deptQuery = pickNormalizedValue(
+      normalized,
+      ['departmentcode', 'department', 'deptcode', 'dept', 'departmentname'],
+      k => k.includes('department') || k.startsWith('dept')
+    );
+
+    const groupNameRaw = pickNormalizedValue(
+      normalized,
+      ['groupbatchname', 'batchname', 'groupname', 'batch', 'group', 'section', 'division'],
+      k => k.includes('batch') || k.includes('group') || k.includes('section')
+    );
+
+    const semesterRaw = pickNormalizedValue(
+      normalized,
+      ['semester18', 'semester', 'sem', 'semesterno'],
+      k => k.includes('sem')
+    );
+
+    const academicYearRaw = pickNormalizedValue(
+      normalized,
+      ['academicyear', 'year', 'sessionyear'],
+      k => k.includes('academicyear')
+    );
+
+    const roomRaw = pickNormalizedValue(
+      normalized,
+      ['room', 'roomnumber', 'classroom', 'venue', 'lab'],
+      k => k.includes('room') || k.includes('venue')
+    );
+
+    const errors: string[] = [];
+
+    // 1. Day of Week
+    const dayOfWeek = normalizeTimetableDay(dayRaw);
+    if (!dayRaw) {
+      errors.push('Missing Day of Week');
+    } else if (!dayOfWeek) {
+      errors.push(`Invalid Day "${dayRaw}" (use Monday–Friday)`);
+    }
+
+    // 2. Period
+    const periodLookup = findTimetablePeriodFromInput(periodRaw, periods);
+    const matchedPeriod = periodLookup.period;
+    if (!periodRaw) {
+      errors.push('Missing Period Number');
+    } else if (periodLookup.isBreakError) {
+      errors.push(`"${periodRaw}" is a Break slot, not a teaching period`);
+    } else if (!matchedPeriod) {
+      errors.push(`Unknown Period "${periodRaw}" (use 1–5)`);
+    }
+
+    // 3. Explicit Department (if provided) + Course lookup
+    const explicitDept = deptQuery ? findDepartment(deptQuery, departments) : undefined;
+    if (deptQuery && !explicitDept) {
+      errors.push(`Unknown Department "${deptQuery}"`);
+    }
+
+    const preferredDeptId = hodDeptId || explicitDept?.id;
+    const matchedCourse = findCourseForTimetable(courseQuery, courses, preferredDeptId);
+    if (!courseQuery) {
+      errors.push('Missing Course Code');
+    } else if (!matchedCourse) {
+      errors.push(`Unknown Course "${courseQuery}"`);
+    }
+
+    const resolvedDeptId = explicitDept?.id || matchedCourse?.departmentId || hodDeptId;
+    const matchedDept = resolvedDeptId ? departments.find(d => d.id === resolvedDeptId) : undefined;
+
+    // Enforce HOD department lock
+    if (hodDeptId) {
+      if (explicitDept && explicitDept.id !== hodDeptId) {
+        errors.push(`HOD Restricted: Cannot upload slots for ${explicitDept.code}`);
+      } else if (matchedCourse && matchedCourse.departmentId && matchedCourse.departmentId !== hodDeptId) {
+        const courseDept = departments.find(d => d.id === matchedCourse.departmentId);
+        errors.push(`HOD Restricted: Course ${matchedCourse.courseCode} belongs to ${courseDept?.code || 'another dept'}`);
+      }
+    }
+
+    // 4. Faculty lookup strictly by PEN Number
+    const matchedFaculty = findFacultyByPenNumber(facultyPenRaw, faculty);
+    if (!facultyPenRaw) {
+      errors.push('Missing Faculty PEN Number');
+    } else if (!matchedFaculty) {
+      errors.push(`Unknown PEN Number "${facultyPenRaw}"`);
+    }
+
+    // 5. Semester, Group, Academic Year, Room
+    const parsedSem = parseAcademicNumber(semesterRaw, 8);
+    if (semesterRaw && !parsedSem) {
+      errors.push(`Invalid Semester "${semesterRaw}" (must be 1–8)`);
+    }
+    const semester = parsedSem || matchedCourse?.semester || 1;
+    const groupName = groupNameRaw || 'Batch A (Lecture)';
+    const academicYear = academicYearRaw || defaultAcademicYear;
+    const hasExplicitRoom = Boolean(roomRaw);
+    const room = roomRaw || 'Room 101';
+
+    // 6. Existing slot & clash detection
+    let existingSlotId: string | undefined;
+    let conflictNote: string | undefined;
+
+    if (dayOfWeek && matchedPeriod && matchedCourse) {
+      // Find matching existing offering + group if already in DB
+      const matchingOfferingIds = new Set(
+        courseOfferings
+          .filter(
+            o =>
+              o.courseId === matchedCourse.id &&
+              (!o.semesterNumber || o.semesterNumber === semester)
+          )
+          .map(o => o.id)
+      );
+
+      const matchingGroupIds = new Set(
+        courseGroups
+          .filter(
+            g =>
+              matchingOfferingIds.has(g.courseOfferingId) &&
+              g.groupName.trim().toLowerCase() === groupName.trim().toLowerCase()
+          )
+          .map(g => g.id)
+      );
+
+      const existingSameGroupSlot = existingEntries.find(
+        e =>
+          (e.dayOfWeek === dayOfWeek || e.weekday === dayOfWeek) &&
+          isTimetablePeriodMatch(e.periodId, matchedPeriod) &&
+          matchingGroupIds.has(e.courseGroupId)
+      );
+
+      if (existingSameGroupSlot) {
+        existingSlotId = existingSameGroupSlot.id;
+        conflictNote = 'Existing class slot exists (can skip or overwrite)';
+      }
+
+      // Check existing DB faculty double-booking (excluding the slot we might overwrite)
+      if (matchedFaculty) {
+        const dbFacultyClash = existingEntries.find(
+          e =>
+            e.id !== existingSlotId &&
+            (e.dayOfWeek === dayOfWeek || e.weekday === dayOfWeek) &&
+            isTimetablePeriodMatch(e.periodId, matchedPeriod) &&
+            e.facultyId === matchedFaculty.id
+        );
+        if (dbFacultyClash) {
+          const clashOff = courseOfferings.find(o => o.id === dbFacultyClash.courseOfferingId);
+          const clashCourse = courses.find(c => c.id === clashOff?.courseId);
+          errors.push(
+            `Faculty ${matchedFaculty.fullName} (${getFacultyPenDisplay(matchedFaculty) || facultyPenRaw}) already teaches ${clashCourse?.courseCode || 'another class'} at ${dayOfWeek} P${matchedPeriod.periodNumber}`
+          );
+        }
+      }
+
+      // Check in-file duplicates & clashes
+      const groupSlotKey = `${dayOfWeek}|${matchedPeriod.id}|${matchedCourse.id}|${semester}|${groupName.trim().toLowerCase()}`;
+      const priorGroupRow = seenGroupSlots.get(groupSlotKey);
+      if (priorGroupRow) {
+        errors.push(`Duplicate slot in sheet (already listed on Row ${priorGroupRow})`);
+      } else {
+        seenGroupSlots.set(groupSlotKey, rowNum);
+      }
+
+      if (matchedFaculty) {
+        const facSlotKey = `${dayOfWeek}|${matchedPeriod.id}|${matchedFaculty.id}`;
+        const priorFacRow = seenFacultySlots.get(facSlotKey);
+        if (priorFacRow) {
+          errors.push(
+            `Faculty PEN clash in sheet: ${matchedFaculty.fullName} already scheduled on Row ${priorFacRow}`
+          );
+        } else {
+          seenFacultySlots.set(facSlotKey, rowNum);
+        }
+      }
+
+      if (hasExplicitRoom) {
+        const roomSlotKey = `${dayOfWeek}|${matchedPeriod.id}|${room.trim().toLowerCase()}`;
+        const priorRoomRow = seenRoomSlots.get(roomSlotKey);
+        if (priorRoomRow) {
+          errors.push(`Room "${room}" double-booked in sheet (Row ${priorRoomRow})`);
+        } else {
+          seenRoomSlots.set(roomSlotKey, rowNum);
+        }
+      }
+    }
+
+    return {
+      rowIndex: rowNum,
+      dayRaw,
+      dayOfWeek,
+      periodRaw,
+      matchedPeriodId: matchedPeriod?.id,
+      matchedPeriodNumber: matchedPeriod?.periodNumber,
+      matchedPeriodLabel: matchedPeriod?.label,
+      courseQuery,
+      matchedCourseId: matchedCourse?.id,
+      matchedCourseCode: matchedCourse?.courseCode,
+      matchedCourseTitle: matchedCourse?.courseTitle,
+      departmentQuery: deptQuery,
+      matchedDepartmentId: matchedDept?.id,
+      matchedDepartmentName: matchedDept?.name,
+      matchedDepartmentCode: matchedDept?.code,
+      groupName,
+      semester,
+      academicYear,
+      facultyPenRaw,
+      matchedFacultyId: matchedFaculty?.id,
+      matchedFacultyName: matchedFaculty?.fullName,
+      matchedFacultyPen: matchedFaculty ? getFacultyPenDisplay(matchedFaculty) : undefined,
+      room,
+      hasExplicitRoom,
+      existingSlotId,
+      conflictNote,
+      isValid: errors.length === 0,
+      errors
+    };
+  });
+
+  const validCount = rows.filter(r => r.isValid).length;
+  const errorCount = rows.filter(r => !r.isValid).length;
+
+  return { rows, totalRows: rows.length, validCount, errorCount };
+};
+
+/**
+ * Download Timetable Bulk Upload Excel Template (.xlsx) with PEN reference sheet
+ */
+export const downloadTimetableExcelTemplate = async (params: {
+  departments: Department[];
+  courses: Course[];
+  faculty: Faculty[];
+  periods: TimetablePeriod[];
+  hodDeptId?: string;
+  defaultAcademicYear?: string;
+}): Promise<void> => {
+  const {
+    departments,
+    courses,
+    faculty,
+    periods,
+    hodDeptId,
+    defaultAcademicYear = '2026-27'
+  } = params;
+
+  const { default: ExcelJS } = await import('exceljs');
+  const wb = new ExcelJS.Workbook();
+
+  const headers = [
+    'Day of Week',
+    'Period Number (1-5)',
+    'Course Code',
+    'Group / Batch Name',
+    'Faculty PEN Number',
+    'Department Code',
+    'Semester (1-8)',
+    'Academic Year',
+    'Room'
+  ];
+
+  const scopedCourses = (hodDeptId ? courses.filter(c => c.departmentId === hodDeptId) : courses).filter(
+    c => c.isActive !== false
+  );
+  const scopedFaculty = (hodDeptId ? faculty.filter(f => f.departmentId === hodDeptId) : faculty).filter(
+    f => f.isActive !== false
+  );
+  const facultyWithPen = (scopedFaculty.length > 0 ? scopedFaculty : faculty).filter(f =>
+    Boolean(getFacultyPenDisplay(f))
+  );
+  const nonBreakPeriods = periods.filter(p => !p.isBreak).sort((a, b) => a.periodNumber - b.periodNumber);
+  const sampleDays = ['Monday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday'];
+
+  const sampleRows: (string | number)[][] = [];
+  const sampleCount = Math.max(3, Math.min(5, Math.max(scopedCourses.length, 3)));
+  for (let i = 0; i < sampleCount; i++) {
+    const course = scopedCourses[i % Math.max(1, scopedCourses.length)];
+    const fac = facultyWithPen[i % Math.max(1, facultyWithPen.length)] || scopedFaculty[0] || faculty[0];
+    const dept =
+      departments.find(d => d.id === (course?.departmentId || hodDeptId)) || departments[0];
+    const period = nonBreakPeriods[i % Math.max(1, nonBreakPeriods.length)];
+
+    sampleRows.push([
+      sampleDays[i % sampleDays.length],
+      period?.periodNumber ?? (i + 1),
+      course?.courseCode || 'CS101',
+      'Batch A (Lecture)',
+      (fac ? getFacultyPenDisplay(fac) : '') || 'PEN-2026-101',
+      dept?.code || 'CS',
+      course?.semester || 1,
+      defaultAcademicYear,
+      `Room ${101 + (i % 3)}`
+    ]);
+  }
+
+  const ws = wb.addWorksheet('Timetable_Upload_Template');
+  ws.addRow(headers).font = { bold: true };
+  sampleRows.forEach(r =>
+    ws.addRow(r.map(v => (typeof v === 'number' ? v : sanitizeSpreadsheetOutputCell(v))))
+  );
+  ws.columns = [16, 20, 16, 22, 22, 18, 16, 16, 18].map(width => ({ width }));
+
+  // Sheet 2: Valid Faculty PEN Numbers (prioritize HOD department first if scoped)
+  const sortedFaculty = [...faculty].sort((a, b) => {
+    if (hodDeptId) {
+      const aIn = a.departmentId === hodDeptId ? 0 : 1;
+      const bIn = b.departmentId === hodDeptId ? 0 : 1;
+      if (aIn !== bIn) return aIn - bIn;
+    }
+    return a.fullName.localeCompare(b.fullName);
+  });
+
+  const wsPen = wb.addWorksheet('Valid_Faculty_PENs');
+  wsPen.addRow(['PEN Number (Copy to Sheet)', 'Faculty Full Name', 'Department Code', 'Department Name', 'Designation']).font = {
+    bold: true
+  };
+  sortedFaculty.forEach(f => {
+    const dept = departments.find(d => d.id === f.departmentId);
+    const pen = getFacultyPenDisplay(f) || 'NOT_ASSIGNED';
+    wsPen.addRow([
+      sanitizeSpreadsheetOutputCell(pen),
+      sanitizeSpreadsheetOutputCell(f.fullName),
+      sanitizeSpreadsheetOutputCell(dept?.code || ''),
+      sanitizeSpreadsheetOutputCell(dept?.name || ''),
+      sanitizeSpreadsheetOutputCell(f.designation || '')
+    ]);
+  });
+  wsPen.columns = [26, 28, 18, 30, 24].map(width => ({ width }));
+
+  // Sheet 3: Valid Courses
+  const sortedCourses = (hodDeptId ? scopedCourses : courses).slice().sort((a, b) => a.courseCode.localeCompare(b.courseCode));
+  const wsCourses = wb.addWorksheet('Valid_Courses');
+  wsCourses.addRow(['Course Code', 'Course Title', 'Department Code', 'Default Semester', 'Credits']).font = {
+    bold: true
+  };
+  sortedCourses.forEach(c => {
+    const dept = departments.find(d => d.id === c.departmentId);
+    wsCourses.addRow([
+      sanitizeSpreadsheetOutputCell(c.courseCode),
+      sanitizeSpreadsheetOutputCell(c.courseTitle),
+      sanitizeSpreadsheetOutputCell(dept?.code || ''),
+      c.semester || 1,
+      c.credits || 4
+    ]);
+  });
+  wsCourses.columns = [16, 42, 18, 18, 10].map(width => ({ width }));
+
+  // Sheet 4: Valid Periods
+  const wsPeriods = wb.addWorksheet('Valid_Periods');
+  wsPeriods.addRow(['Period Number', 'Label', 'Start Time', 'End Time', 'Type']).font = { bold: true };
+  periods
+    .slice()
+    .sort((a, b) => a.periodNumber - b.periodNumber)
+    .forEach(p => {
+      wsPeriods.addRow([
+        p.periodNumber,
+        sanitizeSpreadsheetOutputCell(p.label),
+        sanitizeSpreadsheetOutputCell(p.startTime),
+        sanitizeSpreadsheetOutputCell(p.endTime),
+        p.isBreak ? 'BREAK (Do Not Schedule)' : 'Teaching Period'
+      ]);
+    });
+  wsPeriods.columns = [16, 22, 14, 14, 24].map(width => ({ width }));
+
+  // Sheet 5: Instructions
+  const wsInst = wb.addWorksheet('Instructions_Read_First');
+  wsInst.addRow(['Column', 'Required?', 'Notes & Allowed Formats']).font = { bold: true };
+  [
+    ['Day of Week', 'YES', 'Monday, Tuesday, Wednesday, Thursday, Friday (also accepts Mon..Fri or 1..5)'],
+    ['Period Number (1-5)', 'YES', 'Teaching period number 1 to 5 (also accepts P1, Period 1, or period label). Break slots cannot be scheduled.'],
+    ['Course Code', 'YES', 'Exact Course Code from the Valid_Courses tab (e.g. CS101).'],
+    ['Group / Batch Name', 'RECOMMENDED', 'Batch or section name (e.g. Batch A (Lecture), Lab Group 1). Defaults to "Batch A (Lecture)" if blank.'],
+    ['Faculty PEN Number', 'YES', 'Faculty PEN / Employee Code from the Valid_Faculty_PENs tab (e.g. PEN-2026-101). Used to assign the teacher to the period.'],
+    ['Department Code', 'OPTIONAL', 'Department code (e.g. CS). Automatically inferred from the course if left blank. HOD uploads are scoped to their own department.'],
+    ['Semester (1-8)', 'OPTIONAL', 'Semester integer 1–8. Uses the course default semester if left blank.'],
+    ['Academic Year', 'OPTIONAL', `Academic year label (e.g. ${defaultAcademicYear}). Defaults to ${defaultAcademicYear} if left blank.`],
+    ['Room', 'OPTIONAL', 'Classroom or lab name (e.g. Room 101, Computer Lab 1). Defaults to Room 101 if left blank.']
+  ].forEach(r => wsInst.addRow(r));
+  wsInst.columns = [24, 15, 78].map(width => ({ width }));
+
+  await downloadExcelWorkbook(wb, 'NSS_Timetable_Bulk_Template.xlsx');
+};
+

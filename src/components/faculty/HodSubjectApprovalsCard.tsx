@@ -338,6 +338,7 @@ export const HodSubjectApprovalsCard: React.FC<HodSubjectApprovalsCardProps> = (
           isOpen={!!selectedRequestForReview}
           onClose={() => setSelectedRequestForReview(null)}
           request={selectedRequestForReview}
+          onSuccess={() => refreshFacultySubjectRequests()}
         />
       )}
     </div>

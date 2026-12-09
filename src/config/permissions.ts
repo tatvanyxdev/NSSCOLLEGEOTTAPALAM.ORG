@@ -108,12 +108,12 @@ export const ROLE_PERMISSIONS: Record<UserRole, Partial<Record<ResourceType, Act
 
   TEACHER: {
     faculty: [],
-    students: ['read_assigned'],
+    students: ['read_assigned', 'create', 'update'],
     attendance: ['read_assigned', 'mark_assigned', 'request_correction'],
     courses: ['read_assigned'],
     course_groups: ['read_assigned' as ActionType],
     course_offerings: ['read_assigned' as ActionType],
-    course_registrations: ['read_assigned'],
+    course_registrations: ['read_assigned', 'register'],
     timetable: ['read_assigned'],
     announcements: ['read', 'create'],
     reports: ['read_assigned', 'export_csv']
@@ -134,12 +134,12 @@ export const ROLE_PERMISSIONS: Record<UserRole, Partial<Record<ResourceType, Act
 
   COURSE_COORDINATOR: {
     faculty: [],
-    students: ['read_assigned'],
+    students: ['read_assigned', 'create', 'update'],
     attendance: ['read_assigned', 'mark_assigned'],
     courses: ['read_assigned', 'update'],
     course_groups: ['read_assigned' as ActionType, 'create', 'update'],
     course_offerings: ['read_assigned' as ActionType, 'update'],
-    course_registrations: ['read_assigned'],
+    course_registrations: ['read_assigned', 'register'],
     timetable: ['read_assigned'],
     announcements: ['read', 'create'],
     reports: ['read_college' as ActionType, 'export_csv']

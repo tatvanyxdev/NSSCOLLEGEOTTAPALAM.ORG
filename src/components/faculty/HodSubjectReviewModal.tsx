@@ -186,6 +186,7 @@ export const HodSubjectReviewModal: React.FC<HodSubjectReviewModalProps> = ({
             courseGroupId: selectedGroupId || undefined,
             targetFacultyId: requestingTeacher?.id || request.requestedBy,
             departmentId: request.departmentId,
+            assignmentRole,
             isProvisional: isProvisionalApproval,
             proposedCourseCode: confirmedCourseCode.trim(),
             courseName: confirmedCourseName.trim(),

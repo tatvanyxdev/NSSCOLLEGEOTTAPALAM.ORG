@@ -177,7 +177,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {
             title: 'Teaching',
             items: [
-              { id: 'courses', label: 'Courses', icon: BookOpen }
+              { id: 'my-courses', label: 'My Courses', icon: BookOpen },
+              { id: 'courses', label: 'All Courses', icon: Layers }
             ]
           },
           {

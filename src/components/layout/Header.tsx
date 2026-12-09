@@ -16,13 +16,15 @@ import {
   Database,
   Search,
   Wrench,
-  RotateCcw
+  RotateCcw,
+  BookOpen
 } from 'lucide-react';
 import { securityShieldService } from '../../services/securityShieldService';
 import { pushNotificationService } from '../../services/pushNotificationService';
 import { SecurityOperationsModal } from '../modals/SecurityOperationsModal';
 import { ThemeToggleButton, ThemeToggleSwitch } from '../common/ThemeToggle';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { resolveTeacherAssignedCourses } from '../../utils/teacherCourses';
 
 interface HeaderProps {
   onOpenSidebar?: () => void;
@@ -30,6 +32,7 @@ interface HeaderProps {
   onOpenRoleSwitcher: () => void;
   onOpenSearch?: () => void;
   onOpenMaintenance?: () => void;
+  onNavigate?: (tab: string) => void;
   activeTabTitle?: string;
 }
 
@@ -39,12 +42,22 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenRoleSwitcher,
   onOpenSearch,
   onOpenMaintenance,
+  onNavigate,
   activeTabTitle = 'Dashboard'
 }) => {
   const { user, activeRole, availableRoles, switchRole, logout } = useAuth();
   const {
     settings,
     notifications,
+    faculty,
+    facultyAssignments,
+    facultySubjectRequests,
+    courses,
+    courseOfferings,
+    courseGroups,
+    courseCategories,
+    departments,
+    studentCourseRegistrations,
     isDbConnected,
     syncStatus,
     domainHealth,
@@ -404,6 +417,40 @@ export const Header: React.FC<HeaderProps> = ({
                   </span>
                 </div>
               </div>
+
+              {!isStudent && onNavigate && (
+                <div className="px-2 py-1.5 border-b border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsProfileOpen(false);
+                      onNavigate('my-courses');
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 text-xs rounded-md font-semibold text-slate-700 hover:bg-slate-50 flex items-center justify-between transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <BookOpen className="w-3.5 h-3.5 text-blue-600" />
+                      <span>My Courses</span>
+                    </span>
+                    <span className="text-[11px] font-bold text-blue-700 tabular-nums">
+                      {
+                        resolveTeacherAssignedCourses({
+                          user,
+                          faculty,
+                          facultyAssignments,
+                          facultySubjectRequests,
+                          courses,
+                          courseOfferings,
+                          courseGroups,
+                          courseCategories,
+                          departments,
+                          studentCourseRegistrations
+                        }).assignedCourses.length
+                      }
+                    </span>
+                  </button>
+                </div>
+              )}
 
               {/* Quick Role Switch - NEVER visible to students; only shown for staff with legitimately assigned multiple roles */}
               {!isStudent && availableRoles.length > 1 && (

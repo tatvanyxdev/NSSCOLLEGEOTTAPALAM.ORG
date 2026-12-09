@@ -11,11 +11,13 @@ import { SubstituteTeacherModal } from '../attendance/SubstituteTeacherModal';
 import { StudentPersonalizedHome } from '../student/StudentPersonalizedHome';
 import { QuickActionsFloatingButton } from '../dashboard/QuickActionsFloatingButton';
 import { SendPushNotificationModal } from '../modals/SendPushNotificationModal';
+import { QuickRegisterStudentModal } from '../modals/QuickRegisterStudentModal';
 import { TeacherSubjectsCard } from '../faculty/TeacherSubjectsCard';
 import { HodSubjectApprovalsCard } from '../faculty/HodSubjectApprovalsCard';
 import { HodFacultyManagementCard } from '../faculty/HodFacultyManagementCard';
 import { pushNotificationService } from '../../services/pushNotificationService';
 import { PushNotificationMessage } from '../../types/pushNotification';
+import { resolveTeacherActorIds, sameEntityId } from '../../utils/teacherCourses';
 import {
   CalendarCheck,
   Calendar,
@@ -42,7 +44,8 @@ import {
   BellRing,
   Radio,
   Volume2,
-  Send
+  Send,
+  UserPlus
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -101,6 +104,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab, onNa
   const [isDigitalIdOpen, setIsDigitalIdOpen] = useState(false);
   const [isSubstituteOpen, setIsSubstituteOpen] = useState(false);
   const [isPushModalOpen, setIsPushModalOpen] = useState(false);
+  const [isQuickRegisterOpen, setIsQuickRegisterOpen] = useState(false);
+  const [teacherToast, setTeacherToast] = useState<string | null>(null);
   const [pushBroadcasts, setPushBroadcasts] = useState<PushNotificationMessage[]>(() =>
     pushNotificationService.getAllNotifications()
   );
@@ -118,16 +123,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab, onNa
   }, []);
 
   // Resolve current faculty & strict HOD department scope
-  const currentFaculty = faculty.find(
-    f => f.id === user?.id || (user?.email && f.email?.toLowerCase() === user.email.toLowerCase())
-  );
-  const effectiveTeacherId = currentFaculty?.id || user?.id;
+  const { currentFaculty, matchesActor, primaryTeacherId: effectiveTeacherId } = resolveTeacherActorIds(user, faculty);
   const isHOD = activeRole === 'HOD';
   const hodDeptId = isHOD
     ? user?.departmentId ||
       currentFaculty?.departmentId ||
       departments.find(
-        d => d.hodFacultyId === user?.id || (currentFaculty && d.hodFacultyId === currentFaculty.id)
+        d => sameEntityId(d.hodFacultyId, user?.id) || (currentFaculty && sameEntityId(d.hodFacultyId, currentFaculty.id))
       )?.id
     : undefined;
 
@@ -141,13 +143,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab, onNa
     .filter(p => !p.isBreak && p.periodNumber !== 0)
     .sort((a, b) => a.periodNumber - b.periodNumber);
   const teacherAssignedGroups = facultyAssignments
-    .filter(fa => effectiveTeacherId && fa.facultyId === effectiveTeacherId && fa.isActive !== false)
+    .filter(fa => fa.isActive !== false && matchesActor(fa.facultyId))
     .map(fa => {
-      const group = courseGroups.find(g => g.id === fa.courseGroupId);
+      const group = courseGroups.find(g => sameEntityId(g.id, fa.courseGroupId));
       const offering = courseOfferings.find(
-        o => o.id === fa.courseOfferingId || o.id === group?.courseOfferingId
+        o => sameEntityId(o.id, fa.courseOfferingId) || sameEntityId(o.id, group?.courseOfferingId)
       );
-      const course = courses.find(c => c.id === offering?.courseId);
+      const course = courses.find(c => sameEntityId(c.id, offering?.courseId));
       return { assignment: fa, group, offering, course };
     })
     .filter(item => item.group && item.offering && item.course);
@@ -190,6 +192,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab, onNa
       setLoadingSessionKey(null);
     }
   };
+
+  const nextTeacherPendingForModal = (() => {
+    if (!selectedSessionForAttendance) return null;
+    const pendingList = teacherPendingClasses.filter(
+      c =>
+        !(
+          c.courseGroup?.id &&
+          sameEntityId(c.courseGroup.id, selectedSessionForAttendance.courseGroupId) &&
+          c.period?.id &&
+          sameEntityId(c.period.id, selectedSessionForAttendance.periodId)
+        )
+    );
+    if (pendingList.length === 0) return null;
+    const curPeriodNum =
+      timetablePeriods.find(p => sameEntityId(p.id, selectedSessionForAttendance.periodId))
+        ?.periodNumber || 0;
+    const later = pendingList.find(c => (c.period?.periodNumber || 0) > curPeriodNum);
+    return later || pendingList[0];
+  })();
+
+  const nextTeacherModalLabel = nextTeacherPendingForModal
+    ? `P${nextTeacherPendingForModal.period?.periodNumber || ''} · ${
+        nextTeacherPendingForModal.course?.courseCode || ''
+      }`.trim()
+    : undefined;
 
   // Direct Subject + Period Quick Mark right from dashboard
   const handleOpenQuickMarkSession = async () => {
@@ -639,16 +666,81 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab, onNa
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => navigateTo('attendance')}
-              className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-            >
-              <CalendarCheck className="w-3.5 h-3.5 shrink-0" />
-              <span>Attendance Hub</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {can(activeRole, 'students', 'create') && (
+                <button
+                  type="button"
+                  onClick={() => setIsQuickRegisterOpen(true)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  <UserPlus className="w-3.5 h-3.5 text-rose-800 shrink-0" />
+                  <span>Quick Register Student</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => navigateTo('attendance')}
+                className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <CalendarCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>Attendance Hub</span>
+              </button>
+            </div>
           </div>
         </div>
+
+        {teacherToast && (
+          <div className="px-4 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-medium flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{teacherToast}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTeacherToast(null)}
+              className="text-emerald-700 hover:text-emerald-900 font-bold cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* End-of-Day Pending Reminder Banner */}
+        {teacherPendingClasses.length > 0 && (
+          <div className="px-4 py-3 rounded-xl border border-amber-200 bg-amber-50/85 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+            <div className="flex items-start gap-2.5 text-amber-950 min-w-0">
+              <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <span className="font-bold">
+                  {teacherPendingClasses.length} pending period
+                  {teacherPendingClasses.length > 1 ? 's' : ''} unmarked for {teacherDateStr}:
+                </span>{' '}
+                <span className="text-amber-900">
+                  {teacherPendingClasses
+                    .slice(0, 4)
+                    .map(c => `P${c.period?.periodNumber || '?'} · ${c.course?.courseCode || 'Course'}`)
+                    .join(', ')}
+                  {teacherPendingClasses.length > 4
+                    ? ` +${teacherPendingClasses.length - 4} more`
+                    : ''}
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={loadingSessionKey === teacherPendingClasses[0]?.timetableEntry?.id}
+              onClick={() => handleOpenAttendanceForScheduledClass(teacherPendingClasses[0])}
+              className="min-h-[38px] px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <CalendarCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Mark Next (P{teacherPendingClasses[0]?.period?.periodNumber || '1'})
+              </span>
+            </button>
+          </div>
+        )}
 
         {/* Primary Card: Direct Attendance Marking from Dashboard */}
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
@@ -881,6 +973,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab, onNa
           isOpen={!!selectedSessionForAttendance}
           onClose={() => setSelectedSessionForAttendance(null)}
           session={selectedSessionForAttendance}
+          nextSessionLabel={nextTeacherModalLabel}
+          onSaveAndNext={
+            nextTeacherPendingForModal
+              ? async () => {
+                  await handleOpenAttendanceForScheduledClass(nextTeacherPendingForModal);
+                }
+              : undefined
+          }
         />
 
         {/* Cancel Class Modal */}
@@ -943,6 +1043,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab, onNa
             </div>
           </Modal>
         )}
+
+        <QuickRegisterStudentModal
+          isOpen={isQuickRegisterOpen}
+          onClose={() => setIsQuickRegisterOpen(false)}
+          defaultCourseGroupId={resolvedQuickGroupId}
+          onRegistered={(stu, enrolledCourseLabel) => {
+            setTeacherToast(
+              `Registered ${stu.fullName} (Roll ${stu.rollNumber}${
+                enrolledCourseLabel ? ` · Enrolled in ${enrolledCourseLabel}` : ''
+              }).`
+            );
+            setTimeout(() => setTeacherToast(null), 5000);
+          }}
+        />
 
         <QuickActionsFloatingButton
           onNavigate={navigateTo}

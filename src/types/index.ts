@@ -258,6 +258,10 @@ export interface Student {
   profilePhotoUrl?: string;
   mustChangePassword?: boolean;
   enrollmentDate?: string;
+  rosterVerified?: boolean;
+  rosterVerifiedAt?: string;
+  rosterVerifiedBy?: string;
+  rosterVerifiedByName?: string;
   isActive?: boolean;
   createdAt?: string;
 }
@@ -347,6 +351,7 @@ export interface FacultySubjectRequest {
   academicYear?: string;
   academicYearId?: string;
   existingCourseId?: string;
+  courseOfferingId?: string;
   existingCourseGroupId?: string;
   proposedGroupName?: string;
   requestNotes?: string;

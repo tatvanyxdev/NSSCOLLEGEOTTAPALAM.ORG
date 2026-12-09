@@ -87,6 +87,10 @@ export const mapStudentFromDb = (row: any): Student => ({
   gender: row.gender || 'OTHER',
   address: row.address || '',
   status: row.status || 'ACTIVE',
+  rosterVerified: row.roster_verified !== undefined ? Boolean(row.roster_verified) : Boolean(row.rosterVerified),
+  rosterVerifiedAt: row.roster_verified_at || row.rosterVerifiedAt || undefined,
+  rosterVerifiedBy: row.roster_verified_by || row.rosterVerifiedBy || undefined,
+  rosterVerifiedByName: row.roster_verified_by_name || row.rosterVerifiedByName || undefined,
   isActive: row.is_active !== undefined ? row.is_active : true,
   createdAt: row.created_at || row.createdAt || new Date().toISOString()
 });
@@ -511,10 +515,10 @@ export const mapSubjectRequestFromDb = (row: any): any => {
     academicYear: row.academic_year || row.academicYear || undefined,
     academicYearId: row.academic_year_id || row.academicYearId || undefined,
     existingCourseId: row.existing_course_id || row.existingCourseId || undefined,
+    courseOfferingId: row.course_offering_id || row.courseOfferingId || undefined,
     existingCourseGroupId:
       row.existing_course_group_id ||
       row.existingCourseGroupId ||
-      row.course_offering_id ||
       undefined,
     proposedGroupName: row.proposed_group_name || row.proposedGroupName || undefined,
     requestNotes:

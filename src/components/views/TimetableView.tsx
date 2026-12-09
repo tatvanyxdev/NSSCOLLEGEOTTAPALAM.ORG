@@ -4,6 +4,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import { can } from '../../config/permissions';
 import { Modal } from '../common/UIComponents';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { BulkTimetableUploadModal } from '../modals/BulkTimetableUploadModal';
+import { downloadTimetableExcelTemplate } from '../../utils/bulkUploadHelpers';
 import { DayOfWeek, TimetableEntry, TimetablePeriod } from '../../types';
 import {
   Clock,
@@ -25,7 +27,9 @@ import {
   Building,
   GraduationCap,
   Users,
-  ShieldCheck
+  ShieldCheck,
+  Upload,
+  Download
 } from 'lucide-react';
 
 const STANDARD_ROOMS = [
@@ -173,6 +177,29 @@ export const TimetableView: React.FC = () => {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [slotToDelete, setSlotToDelete] = useState<TimetableEntry | null>(null);
   const [pageMessage, setPageMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
+  const [isDownloadingTemplate, setIsDownloadingTemplate] = useState(false);
+
+  const handleDownloadTimetableTemplate = async () => {
+    setIsDownloadingTemplate(true);
+    try {
+      await downloadTimetableExcelTemplate({
+        departments,
+        courses,
+        faculty,
+        periods: timetablePeriods,
+        hodDeptId: isHOD ? hodDeptId : undefined,
+        defaultAcademicYear: settings?.currentAcademicYear || '2026-27'
+      });
+    } catch (err: any) {
+      setPageMessage({
+        type: 'error',
+        text: err?.message || 'Failed to generate timetable Excel template.'
+      });
+    } finally {
+      setIsDownloadingTemplate(false);
+    }
+  };
 
   // Helper function to match period IDs whether using friendly IDs or UUIDs
   const isMatchingPeriod = (entryPeriodId: string, p: TimetablePeriod) => {
@@ -632,12 +659,32 @@ export const TimetableView: React.FC = () => {
             )}
           </div>
           {canCreate && (
-            <button
-              onClick={() => handleOpenAdd()}
-              className="px-3.5 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all shrink-0 self-start sm:self-auto"
-            >
-              <Plus className="w-4 h-4" /> Add Slot
-            </button>
+            <div className="flex items-center flex-wrap gap-2 self-start sm:self-auto shrink-0">
+              <button
+                type="button"
+                onClick={handleDownloadTimetableTemplate}
+                disabled={isDownloadingTemplate}
+                className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{isDownloadingTemplate ? 'Preparing...' : 'Template'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsBulkUploadOpen(true)}
+                className="px-3 py-1.5 bg-white text-slate-900 hover:bg-blue-50 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Upload Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenAdd()}
+                className="px-3.5 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" /> Add Slot
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -682,17 +729,39 @@ export const TimetableView: React.FC = () => {
             </button>
           </div>
 
-          {/* Add Timetable Slot Button */}
+          {/* Upload Excel & Template Download + Add Timetable Slot Buttons */}
           {canCreate && (
-            <button
-              id="add-timetable-slot-btn"
-              onClick={() => handleOpenAdd()}
-              className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs hover:shadow transition-all flex items-center gap-1.5 shrink-0"
-              title="Add a new class slot to the timetable"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Slot</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleDownloadTimetableTemplate}
+                disabled={isDownloadingTemplate}
+                className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                title="Download Excel timetable template with Faculty PEN reference sheet"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{isDownloadingTemplate ? 'Preparing...' : 'Template (.xlsx)'}</span>
+              </button>
+              <button
+                id="bulk-upload-timetable-btn"
+                type="button"
+                onClick={() => setIsBulkUploadOpen(true)}
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-xs transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                title="Upload full weekly timetable from Excel and assign faculty via PEN number"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Import Excel</span>
+              </button>
+              <button
+                id="add-timetable-slot-btn"
+                onClick={() => handleOpenAdd()}
+                className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs hover:shadow transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                title="Add a new class slot to the timetable"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Slot</span>
+              </button>
+            </>
           )}
 
           {/* Semester Filter */}
@@ -1568,6 +1637,25 @@ export const TimetableView: React.FC = () => {
         confirmLabel="Yes, Remove Slot"
         variant="danger"
       />
+
+      {/* Bulk Timetable Excel Upload Modal */}
+      {canCreate && (
+        <BulkTimetableUploadModal
+          isOpen={isBulkUploadOpen}
+          onClose={() => setIsBulkUploadOpen(false)}
+          hodDeptId={isHOD ? hodDeptId : undefined}
+          hodDeptName={isHOD ? hodDept?.name : undefined}
+          onImportComplete={summary => {
+            setPageMessage({
+              type: 'success',
+              text: `Timetable updated from Excel: ${summary.created} slots created, ${summary.updated} updated${
+                summary.skipped > 0 ? `, ${summary.skipped} skipped` : ''
+              }.`
+            });
+            setTimeout(() => setPageMessage(null), 5000);
+          }}
+        />
+      )}
     </div>
   );
 };

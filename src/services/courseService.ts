@@ -147,12 +147,23 @@ export const courseService = {
 
   async createOffering(offering: Omit<CourseOffering, 'id'>): Promise<{ data: CourseOffering | null; error: Error | null }> {
     try {
-      const verifiedCourseId = await safeCourseId(offering.courseId);
+      let verifiedCourseId = await safeCourseId(offering.courseId);
+      if (!verifiedCourseId && offering.courseId) {
+        const directUuid = toValidUuid(offering.courseId) || offering.courseId;
+        const { data: foundCourse } = await supabase
+          .from('courses')
+          .select('id')
+          .eq('id', directUuid)
+          .maybeSingle();
+        if (foundCourse?.id) verifiedCourseId = foundCourse.id;
+      }
       const verifiedDeptId = await safeDepartmentId(offering.departmentId || (offering as any).offeringDepartmentId);
 
       if (!verifiedCourseId) {
-        console.warn('Skipping remote course offering insert: course not in database yet.');
-        return { data: null, error: null };
+        return {
+          data: null,
+          error: new Error('Could not verify parent course in database while creating course offering.')
+        };
       }
 
       let academicYearId = (offering as any).academicYearId;
@@ -171,8 +182,14 @@ export const courseService = {
         course_id: verifiedCourseId,
         offering_department_id: verifiedDeptId,
         department_id: verifiedDeptId,
+        academic_year: offering.academicYear || '2026-27',
+        semester_number: Number(offering.semesterNumber) || 1,
         is_active: offering.isActive !== undefined ? offering.isActive : true
       };
+      if (offering.coordinatorFacultyId) {
+        const coordUuid = toValidUuid(offering.coordinatorFacultyId);
+        if (coordUuid) payload.coordinator_faculty_id = coordUuid;
+      }
       if (academicYearId) payload.academic_year_id = toValidUuid(academicYearId);
       if (semesterId) payload.semester_id = toValidUuid(semesterId);
 
@@ -201,10 +218,21 @@ export const courseService = {
 
   async createGroup(group: Omit<CourseGroup, 'id'>): Promise<{ data: CourseGroup | null; error: Error | null }> {
     try {
-      const verifiedOffId = await safeOfferingId(group.courseOfferingId);
+      let verifiedOffId = await safeOfferingId(group.courseOfferingId);
+      if (!verifiedOffId && group.courseOfferingId) {
+        const directUuid = toValidUuid(group.courseOfferingId) || group.courseOfferingId;
+        const { data: foundOff } = await supabase
+          .from('course_offerings')
+          .select('id')
+          .eq('id', directUuid)
+          .maybeSingle();
+        if (foundOff?.id) verifiedOffId = foundOff.id;
+      }
       if (!verifiedOffId) {
-        console.warn('Skipping remote course group insert: course offering not in database yet.');
-        return { data: null, error: null };
+        return {
+          data: null,
+          error: new Error('Could not verify course offering in database while creating course group.')
+        };
       }
 
       const payload = {

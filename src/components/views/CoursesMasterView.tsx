@@ -5,23 +5,36 @@ import { can } from '../../config/permissions';
 import { Modal, Badge } from '../common/UIComponents';
 import { PaginationBar } from '../common/PaginationBar';
 import { Course, CourseCategory, CourseGroup, CourseOffering, Department } from '../../types';
-import { BookOpen, Plus, Edit2, Trash2, Layers, Search, Filter, Users, Building, FileSpreadsheet, Sparkles } from 'lucide-react';
+import { BookOpen, Plus, Edit2, Trash2, Layers, Search, Filter, Users, Building, FileSpreadsheet, Sparkles, CheckCircle2, Clock, RefreshCw, CalendarCheck } from 'lucide-react';
 import { BulkCourseUploadModal } from '../modals/BulkCourseUploadModal';
 import { ProvisionalCourseMappingModal } from '../faculty/ProvisionalCourseMappingModal';
+import { TeacherAddSubjectModal } from '../faculty/TeacherAddSubjectModal';
+import { resolveTeacherAssignedCourses, sameEntityId } from '../../utils/teacherCourses';
 
-export const CoursesMasterView: React.FC = () => {
+interface CoursesMasterViewProps {
+  initialTab?: 'MY_COURSES' | 'ALL_COURSES';
+  onNavigate?: (tab: string) => void;
+}
+
+export const CoursesMasterView: React.FC<CoursesMasterViewProps> = ({
+  initialTab,
+  onNavigate
+}) => {
   const {
     courses,
     courseCategories,
     departments,
     faculty,
+    facultyAssignments,
+    facultySubjectRequests,
     courseOfferings,
     courseGroups,
     studentCourseRegistrations,
     addCourse,
     updateCourse,
     deleteCourse,
-    addCourseGroup
+    addCourseGroup,
+    refreshFacultySubjectRequests
   } = useCollegeData();
 
   const { user, activeRole } = useAuth();
@@ -44,6 +57,57 @@ export const CoursesMasterView: React.FC = () => {
   const canDelete = can(activeRole, 'courses', 'delete');
   const canManageGroups = can(activeRole, 'courses', 'create') || can(activeRole, 'courses', 'update');
   const isStudent = activeRole === 'STUDENT';
+  const isTeachingRole = ['TEACHER', 'CLASS_TUTOR', 'COURSE_COORDINATOR'].includes(activeRole);
+
+  const [courseTab, setCourseTab] = useState<'MY_COURSES' | 'ALL_COURSES'>(
+    initialTab || (isTeachingRole ? 'MY_COURSES' : 'ALL_COURSES')
+  );
+  const [isRequestCourseOpen, setIsRequestCourseOpen] = useState(false);
+  const [isRefreshingMyCourses, setIsRefreshingMyCourses] = useState(false);
+
+  useEffect(() => {
+    if (initialTab) {
+      setCourseTab(initialTab);
+    }
+  }, [initialTab]);
+
+  useEffect(() => {
+    if (!isStudent) {
+      refreshFacultySubjectRequests();
+    }
+  }, [user?.id, activeRole]);
+
+  const { matchesActor, assignedCourses: myCourses } = useMemo(() => {
+    return resolveTeacherAssignedCourses({
+      user,
+      faculty,
+      facultyAssignments,
+      facultySubjectRequests,
+      courses,
+      courseOfferings,
+      courseGroups,
+      courseCategories,
+      departments,
+      studentCourseRegistrations
+    });
+  }, [
+    user,
+    faculty,
+    facultyAssignments,
+    facultySubjectRequests,
+    courses,
+    courseOfferings,
+    courseGroups,
+    courseCategories,
+    departments,
+    studentCourseRegistrations
+  ]);
+
+  const myPendingRequests = useMemo(() => {
+    return facultySubjectRequests.filter(
+      r => (matchesActor(r.requestedBy) || matchesActor(r.requestedByFacultyId)) && r.status === 'PENDING'
+    );
+  }, [matchesActor, facultySubjectRequests]);
 
   const canDeleteCourse = (course: Course) => {
     if (!canDelete) return false;
@@ -291,23 +355,77 @@ export const CoursesMasterView: React.FC = () => {
       )}
 
       {/* Header */}
-      <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
+      <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3">
           <h2 className="text-xl font-bold text-slate-900">
-            Courses
+            {courseTab === 'MY_COURSES' && !isStudent ? 'My Courses' : 'Courses'}
           </h2>
-          <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-100 text-blue-800">
-            {courses.length} Courses
-          </span>
-          {isHOD && (
+
+          {!isStudent && (
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setCourseTab('MY_COURSES')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  courseTab === 'MY_COURSES'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                My Courses ({myCourses.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setCourseTab('ALL_COURSES')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  courseTab === 'ALL_COURSES'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                All Courses ({courses.length})
+              </button>
+            </div>
+          )}
+
+          {isHOD && courseTab === 'ALL_COURSES' && (
             <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
               Department Scope
             </span>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto shrink-0">
-          {activeRole === 'SUPER_ADMIN' && (
+        <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto shrink-0">
+          {!isStudent && (
+            <>
+              <button
+                type="button"
+                onClick={async () => {
+                  setIsRefreshingMyCourses(true);
+                  try {
+                    await refreshFacultySubjectRequests();
+                  } finally {
+                    setIsRefreshingMyCourses(false);
+                  }
+                }}
+                disabled={isRefreshingMyCourses}
+                className="px-3 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingMyCourses ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsRequestCourseOpen(true)}
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Request Course</span>
+              </button>
+            </>
+          )}
+
+          {activeRole === 'SUPER_ADMIN' && courseTab === 'ALL_COURSES' && (
             <button
               id="bulk-import-courses-btn"
               onClick={() => setIsBulkCourseUploadOpen(true)}
@@ -318,7 +436,7 @@ export const CoursesMasterView: React.FC = () => {
             </button>
           )}
 
-          {canCreate && (
+          {canCreate && courseTab === 'ALL_COURSES' && (
             <button
               id="add-master-course-btn"
               onClick={handleOpenAddCourse}
@@ -330,6 +448,111 @@ export const CoursesMasterView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {!isStudent && courseTab === 'MY_COURSES' ? (
+        <div className="space-y-4">
+          {myCourses.length === 0 ? (
+            <div className="bg-white rounded-2xl p-10 border border-dashed border-slate-200 text-center flex flex-col items-center justify-center space-y-3">
+              <BookOpen className="w-10 h-10 text-slate-300" />
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">No courses added to your profile yet</h3>
+                <p className="text-xs text-slate-500 max-w-md mt-1">
+                  Submit a course or subject request for your Head of Department to approve. Once approved by HOD, all your courses will appear here automatically.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsRequestCourseOpen(true)}
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Request Course</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {myCourses.map(item => (
+                <div
+                  key={item.key}
+                  className="bg-white rounded-2xl p-5 border border-slate-200 hover:border-slate-300 transition-colors flex flex-col justify-between gap-4"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-800">
+                        {item.courseCode}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>HOD Approved</span>
+                      </span>
+                    </div>
+
+                    <h3 className="text-sm font-bold text-slate-900 leading-snug">{item.courseTitle}</h3>
+
+                    <p className="text-xs text-slate-500 mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span>{item.categoryLabel}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Sem {item.semesterNumber}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{item.department?.name || 'Department'}</span>
+                    </p>
+
+                    <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600 tabular-nums">
+                      <span>{item.groupName} ({item.room})</span>
+                      <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                        <Users className="w-3.5 h-3.5 text-slate-400" />
+                        {item.studentCount} students
+                      </span>
+                    </div>
+                  </div>
+
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('attendance')}
+                      className="w-full py-2 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <CalendarCheck className="w-3.5 h-3.5" />
+                      <span>Open Attendance Hub</span>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {myPendingRequests.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-100 flex items-center gap-2">
+                <Clock className="w-4 h-4 text-amber-600" />
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Pending HOD Approval ({myPendingRequests.length})
+                </h3>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {myPendingRequests.map(req => {
+                  const dept = departments.find(d => sameEntityId(d.id, req.departmentId));
+                  return (
+                    <div key={req.id} className="px-4 py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 truncate">{req.courseName}</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {req.courseType} · Sem {req.semesterNumber} · {dept?.name || 'Department'}
+                          {req.proposedGroupName ? ` · ${req.proposedGroupName}` : ''}
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-semibold text-amber-700 whitespace-nowrap shrink-0">
+                        Awaiting HOD
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
 
       {/* Filter Toolbar */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-3">
@@ -531,6 +754,8 @@ export const CoursesMasterView: React.FC = () => {
           />
         </div>
         </div>
+      )}
+        </>
       )}
 
       {/* Add / Edit Course Modal */}
@@ -859,6 +1084,14 @@ export const CoursesMasterView: React.FC = () => {
             );
           })()}
         </Modal>
+      )}
+
+      {isRequestCourseOpen && (
+        <TeacherAddSubjectModal
+          isOpen={isRequestCourseOpen}
+          onClose={() => setIsRequestCourseOpen(false)}
+          onSuccess={() => refreshFacultySubjectRequests()}
+        />
       )}
     </div>
   );

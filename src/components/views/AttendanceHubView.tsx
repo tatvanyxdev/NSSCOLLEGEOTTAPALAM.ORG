@@ -15,6 +15,7 @@ import {
   AttendanceRecord
 } from '../../types';
 import { TakeAttendanceModal } from '../attendance/TakeAttendanceModal';
+import { ManualAttendancePanel } from '../attendance/ManualAttendancePanel';
 import { AttendanceCorrectionModal } from '../attendance/AttendanceCorrectionModal';
 import { SubstituteTeacherModal } from '../attendance/SubstituteTeacherModal';
 import {
@@ -53,7 +54,8 @@ import {
   CheckSquare,
   Square,
   WifiOff,
-  CloudUpload
+  CloudUpload,
+  BookOpen
 } from 'lucide-react';
 
 export const AttendanceHubView: React.FC = () => {
@@ -141,9 +143,14 @@ export const AttendanceHubView: React.FC = () => {
   const isClassTutor = activeRole === 'CLASS_TUTOR' || !!tutorCohort;
 
   // View state & navigation tabs
-  const [activeTab, setActiveTab] = useState<'SCHEDULE' | 'SESSIONS' | 'CORRECTIONS' | 'TUTOR_COHORT'>(() => {
+  const [activeTab, setActiveTab] = useState<'SCHEDULE' | 'MANUAL' | 'SESSIONS' | 'CORRECTIONS' | 'TUTOR_COHORT'>(() => {
     if (activeRole === 'CLASS_TUTOR') return 'TUTOR_COHORT';
     if (isStudent) return 'SESSIONS';
+    if (activeRole === 'TEACHER' || activeRole === 'COURSE_COORDINATOR') {
+      const todayIso = new Date().toISOString().split('T')[0];
+      const todaysClasses = getDailyScheduledClasses(todayIso, effectiveFacultyId, undefined);
+      if (todaysClasses.length === 0) return 'MANUAL';
+    }
     return 'SCHEDULE';
   });
 
@@ -190,6 +197,11 @@ export const AttendanceHubView: React.FC = () => {
     mode: activeRole === 'CLASS_TUTOR' ? 'TUTOR_COHORT' : activeRole === 'HOD' ? 'HOD' : activeRole === 'TEACHER' ? 'TEACHER' : 'ADMIN'
   });
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  const [isManualDirty, setIsManualDirty] = useState(false);
+  const [pendingNavAction, setPendingNavAction] = useState<{
+    label: string;
+    run: () => void;
+  } | null>(null);
 
   // Permissions
   const canAssignSubstitute = can(activeRole, 'attendance', 'assign_substitute');
@@ -363,6 +375,65 @@ export const AttendanceHubView: React.FC = () => {
     } finally {
       setLoadingSessionKey(null);
     }
+  };
+
+  const nextPendingClassForModal = useMemo(() => {
+    if (!activeSession) return null;
+    const pendingList = scheduledClassesForDate.filter(
+      c =>
+        c.isPending &&
+        !(
+          c.courseGroup?.id &&
+          sameId(c.courseGroup.id, activeSession.courseGroupId) &&
+          c.period?.id &&
+          sameId(c.period.id, activeSession.periodId)
+        )
+    );
+    if (pendingList.length === 0) return null;
+    const curPeriodNum = periodMap.get(activeSession.periodId)?.periodNumber || 0;
+    const later = pendingList.find(c => (c.period?.periodNumber || 0) > curPeriodNum);
+    return later || pendingList[0];
+  }, [activeSession, scheduledClassesForDate, periodMap]);
+
+  const nextModalLabel = nextPendingClassForModal
+    ? `P${nextPendingClassForModal.period?.periodNumber || ''} · ${nextPendingClassForModal.course?.courseCode || ''}`.trim()
+    : undefined;
+
+  const handleTabSwitch = (nextTab: 'SCHEDULE' | 'MANUAL' | 'SESSIONS' | 'CORRECTIONS' | 'TUTOR_COHORT') => {
+    if (nextTab === activeTab) return;
+    if (activeTab === 'MANUAL' && isManualDirty) {
+      const labelMap: Record<typeof nextTab, string> = {
+        SCHEDULE: 'Scheduled Classes',
+        MANUAL: 'Manual Mark',
+        SESSIONS: 'Sessions',
+        CORRECTIONS: 'Correction Requests',
+        TUTOR_COHORT: 'My Cohort Register'
+      };
+      setPendingNavAction({
+        label: `switch to ${labelMap[nextTab]}`,
+        run: () => {
+          setIsManualDirty(false);
+          setActiveTab(nextTab);
+        }
+      });
+      return;
+    }
+    setActiveTab(nextTab);
+  };
+
+  const handleDateChange = (nextDate: string) => {
+    if (!nextDate || nextDate === selectedDate) return;
+    if (activeTab === 'MANUAL' && isManualDirty) {
+      setPendingNavAction({
+        label: `switch date to ${nextDate}`,
+        run: () => {
+          setIsManualDirty(false);
+          setSelectedDate(nextDate);
+        }
+      });
+      return;
+    }
+    setSelectedDate(nextDate);
   };
 
   // Confirm class cancellation
@@ -599,13 +670,13 @@ export const AttendanceHubView: React.FC = () => {
               <input
                 type="date"
                 value={selectedDate}
-                onChange={e => setSelectedDate(e.target.value)}
+                onChange={e => handleDateChange(e.target.value)}
                 className="text-xs font-semibold text-slate-800 bg-transparent border-none focus:outline-none pr-1"
               />
             </div>
             {selectedDate !== todayDateStr && (
               <button
-                onClick={() => setSelectedDate(todayDateStr)}
+                onClick={() => handleDateChange(todayDateStr)}
                 className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-bold hover:bg-blue-100 transition-colors shrink-0"
               >
                 Today
@@ -641,7 +712,7 @@ export const AttendanceHubView: React.FC = () => {
       {!isStudent && (
         <div className="flex items-center gap-2 border-b border-slate-200 pb-2 overflow-x-auto no-scrollbar scroll-smooth">
           <button
-            onClick={() => setActiveTab('SCHEDULE')}
+            onClick={() => handleTabSwitch('SCHEDULE')}
             className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all whitespace-nowrap shrink-0 ${
               activeTab === 'SCHEDULE'
                 ? 'bg-blue-600 text-white shadow-2xs'
@@ -659,8 +730,22 @@ export const AttendanceHubView: React.FC = () => {
             </span>
           </button>
 
+          {canMarkAttendance && (
+            <button
+              onClick={() => handleTabSwitch('MANUAL')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'MANUAL'
+                  ? 'bg-blue-600 text-white shadow-2xs'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <BookOpen className="w-4 h-4" />
+              <span>Manual Mark (By Course)</span>
+            </button>
+          )}
+
           <button
-            onClick={() => setActiveTab('SESSIONS')}
+            onClick={() => handleTabSwitch('SESSIONS')}
             className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all whitespace-nowrap shrink-0 ${
               activeTab === 'SESSIONS'
                 ? 'bg-blue-600 text-white shadow-2xs'
@@ -678,7 +763,7 @@ export const AttendanceHubView: React.FC = () => {
 
           {canReviewCorrection && (
             <button
-              onClick={() => setActiveTab('CORRECTIONS')}
+              onClick={() => handleTabSwitch('CORRECTIONS')}
               className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all whitespace-nowrap shrink-0 ${
                 activeTab === 'CORRECTIONS'
                   ? 'bg-blue-600 text-white shadow-2xs'
@@ -697,7 +782,7 @@ export const AttendanceHubView: React.FC = () => {
 
           {isClassTutor && (
             <button
-              onClick={() => setActiveTab('TUTOR_COHORT')}
+              onClick={() => handleTabSwitch('TUTOR_COHORT')}
               className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all whitespace-nowrap shrink-0 ${
                 activeTab === 'TUTOR_COHORT'
                   ? 'bg-blue-600 text-white shadow-2xs'
@@ -854,15 +939,37 @@ export const AttendanceHubView: React.FC = () => {
               <h3 className="text-sm font-bold text-slate-900">
                 {isHOD ? "Department Schedule" : "Classes"}
               </h3>
-              <div className="text-xs font-mono font-bold text-slate-700 bg-white px-3 py-1 rounded-lg border border-slate-200">
-                {new Date(selectedDate + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}
+              <div className="flex items-center gap-2 flex-wrap">
+                {canMarkAttendance && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('MANUAL')}
+                    className="px-3 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>Manual Mark by Course</span>
+                  </button>
+                )}
+                <div className="text-xs font-mono font-bold text-slate-700 bg-white px-3 py-1 rounded-lg border border-slate-200">
+                  {new Date(selectedDate + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}
+                </div>
               </div>
             </div>
 
             <div className="divide-y divide-slate-200">
               {scheduledClassesForDate.length === 0 ? (
-                <div className="p-8 text-center text-slate-500 text-sm">
-                  No scheduled classes for this date.
+                <div className="p-8 text-center text-slate-500 text-sm space-y-3">
+                  <p>No scheduled classes for this date.</p>
+                  {canMarkAttendance && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('MANUAL')}
+                      className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>Mark Manually by Assigned Course</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 scheduledClassesForDate.map((item, idx) => {
@@ -1029,6 +1136,19 @@ export const AttendanceHubView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 1B: MANUAL MARK ATTENDANCE BY ASSIGNED COURSE                         */}
+      {/* ========================================================================= */}
+      {activeTab === 'MANUAL' && !isStudent && canMarkAttendance && (
+        <ManualAttendancePanel
+          selectedDate={selectedDate}
+          hodDeptId={hodDeptId}
+          canSwitchAllCourses={Boolean(isHOD || isPrincipal || can(activeRole, 'attendance', 'mark_all'))}
+          onAttendanceSaved={msg => showExportToast(msg)}
+          onDirtyChange={setIsManualDirty}
+        />
       )}
 
       {/* ========================================================================= */}
@@ -1733,7 +1853,52 @@ export const AttendanceHubView: React.FC = () => {
           isOpen={!!activeSession}
           onClose={() => setActiveSession(null)}
           session={activeSession}
+          nextSessionLabel={nextModalLabel}
+          onSaveAndNext={
+            nextPendingClassForModal
+              ? async () => {
+                  await handleOpenAttendanceForScheduledClass(nextPendingClassForModal);
+                }
+              : undefined
+          }
         />
+      )}
+
+      {pendingNavAction && (
+        <Modal
+          isOpen={!!pendingNavAction}
+          onClose={() => setPendingNavAction(null)}
+          title="Unsaved Attendance Changes"
+          subtitle="Manual Attendance Marking"
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-4 text-xs text-slate-700">
+            <p>
+              You have unsaved attendance changes. Do you want to discard them and{' '}
+              <span className="font-semibold text-slate-900">{pendingNavAction.label}</span>?
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPendingNavAction(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold cursor-pointer"
+              >
+                Keep Editing
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = pendingNavAction.run;
+                  setPendingNavAction(null);
+                  fn();
+                }}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+              >
+                Discard Changes
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
 
       {canRequestCorrection && (

@@ -11,6 +11,7 @@ import { AttendanceCalculatorModal } from '../student/AttendanceCalculatorModal'
 import { DigitalIdModal } from '../student/DigitalIdModal';
 import { SubstituteTeacherModal } from '../attendance/SubstituteTeacherModal';
 import { SendPushNotificationModal } from '../modals/SendPushNotificationModal';
+import { QuickRegisterStudentModal } from '../modals/QuickRegisterStudentModal';
 import {
   Zap,
   Sparkles,
@@ -31,7 +32,8 @@ import {
   Calendar,
   FileCheck,
   BookOpen,
-  BellRing
+  BellRing,
+  UserPlus
 } from 'lucide-react';
 
 interface QuickActionsFloatingButtonProps {
@@ -70,6 +72,7 @@ export const QuickActionsFloatingButton: React.FC<QuickActionsFloatingButtonProp
   const [isDigitalIdOpen, setIsDigitalIdOpen] = useState(false);
   const [isSubstituteModalOpen, setIsSubstituteModalOpen] = useState(false);
   const [isPushModalOpen, setIsPushModalOpen] = useState(false);
+  const [isQuickRegisterOpen, setIsQuickRegisterOpen] = useState(false);
 
   // Close floating menu on click outside
   useEffect(() => {
@@ -244,6 +247,31 @@ export const QuickActionsFloatingButton: React.FC<QuickActionsFloatingButtonProp
                       </div>
                     </div>
                     <ChevronRight className="w-4 h-4 text-blue-500 group-hover:translate-x-0.5 transition-transform" />
+                  </button>
+                )}
+
+                {/* QUICK REGISTER STUDENT (Teachers, Tutors, HOD, Admin) */}
+                {can(activeRole, 'students', 'create') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsOpen(false);
+                      setIsQuickRegisterOpen(true);
+                    }}
+                    className="w-full p-2.5 rounded-xl border border-emerald-100 hover:border-emerald-300 bg-emerald-50/50 hover:bg-emerald-50/90 transition-all text-left flex items-center justify-between group shadow-2xs cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform">
+                        <UserPlus className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold text-slate-900">Quick Register Student</div>
+                        <p className="text-[10px] text-slate-500">
+                          Fast onboarding with minimal details
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-emerald-700 group-hover:translate-x-0.5 transition-transform" />
                   </button>
                 )}
 
@@ -740,6 +768,12 @@ export const QuickActionsFloatingButton: React.FC<QuickActionsFloatingButtonProp
       <SendPushNotificationModal
         isOpen={isPushModalOpen}
         onClose={() => setIsPushModalOpen(false)}
+      />
+
+      {/* 8. Quick Register Student Modal */}
+      <QuickRegisterStudentModal
+        isOpen={isQuickRegisterOpen}
+        onClose={() => setIsQuickRegisterOpen(false)}
       />
     </>
   );

@@ -7,8 +7,20 @@ import { auth as firebaseAuth } from '../lib/firebase';
 import { securityShieldService, getDeviceFingerprint } from '../services/securityShieldService';
 import { SessionTimeoutModal } from '../components/auth/SessionTimeoutModal';
 
-export const SESSION_INACTIVITY_WARNING_MS = 25 * 60 * 1000; // 25 minutes
-export const SESSION_INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+export const STUDENT_SESSION_WARNING_MS = 25 * 60 * 1000; // 25 minutes
+export const STUDENT_SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+
+export const STAFF_SESSION_TIMEOUT_MS = 30 * 24 * 60 * 60 * 1000; // 1 month (30 days)
+export const STAFF_SESSION_WARNING_OFFSET_MS = 5 * 60 * 1000; // 5-minute warning before expiry
+export const STAFF_SESSION_WARNING_MS = STAFF_SESSION_TIMEOUT_MS - STAFF_SESSION_WARNING_OFFSET_MS;
+
+export const SESSION_INACTIVITY_WARNING_MS = STUDENT_SESSION_WARNING_MS;
+export const SESSION_INACTIVITY_TIMEOUT_MS = STUDENT_SESSION_TIMEOUT_MS;
+
+// JS setTimeout overflows above 2^31 - 1 ms (~24.85 days); chunk long timeouts safely.
+const MAX_SAFE_TIMER_CHUNK_MS = 12 * 60 * 60 * 1000; // 12 hours
+const SERVER_SESSION_REFRESH_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
+const SESSION_META_STORAGE_KEY = 'nss_erp_session_meta';
 
 const ACTIVITY_EVENTS = [
   'mousemove',
@@ -19,6 +31,58 @@ const ACTIVITY_EVENTS = [
   'pointerdown',
   'click'
 ] as const;
+
+interface StoredSessionMeta {
+  kind: 'STUDENT' | 'STAFF';
+  lastActivityAt: number;
+}
+
+function isStudentAuthUser(authUser: AuthUser | null): boolean {
+  if (!authUser) return false;
+  if (authUser.activeRole === 'STUDENT') return true;
+  const hasStaffRole = authUser.roles.some(r => r !== 'STUDENT');
+  return !hasStaffRole && Boolean(authUser.studentProfile);
+}
+
+function readStoredSessionMeta(): StoredSessionMeta | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SESSION_META_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      (parsed.kind === 'STUDENT' || parsed.kind === 'STAFF') &&
+      typeof parsed.lastActivityAt === 'number'
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore malformed metadata
+  }
+  return null;
+}
+
+function writeStoredSessionMeta(kind: 'STUDENT' | 'STAFF', lastActivityAt: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      SESSION_META_STORAGE_KEY,
+      JSON.stringify({ kind, lastActivityAt })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearStoredSessionMeta(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(SESSION_META_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 /**
  * Production Zero-Trust Auth Flag.
@@ -240,15 +304,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isLoading, setIsLoading] = useState(true);
   const [googleAuthUser, setGoogleAuthUser] = useState<GoogleAuthProfile | null>(null);
 
-  // Automatic inactivity timeout state (25-min warning, 30-min forced logout)
+  // Role-based inactivity timeout state: Students = 30 min (warn at 25 min), Staff/HOD/Admins = 1 month (warn 5 min prior)
+  const isStudentSession = isStudentAuthUser(user);
+  const currentTimeoutMs = isStudentSession ? STUDENT_SESSION_TIMEOUT_MS : STAFF_SESSION_TIMEOUT_MS;
+  const currentWarningMs = isStudentSession ? STUDENT_SESSION_WARNING_MS : STAFF_SESSION_WARNING_MS;
+  const currentLimitLabel: '30 minutes' | '1 month' = isStudentSession ? '30 minutes' : '1 month';
+
   const [sessionTimeoutWarning, setSessionTimeoutWarning] = useState(false);
   const [sessionTimeoutRemainingSeconds, setSessionTimeoutRemainingSeconds] = useState(
-    Math.ceil((SESSION_INACTIVITY_TIMEOUT_MS - SESSION_INACTIVITY_WARNING_MS) / 1000)
+    Math.ceil((STUDENT_SESSION_TIMEOUT_MS - STUDENT_SESSION_WARNING_MS) / 1000)
   );
   const [sessionTimedOut, setSessionTimedOut] = useState(false);
+  const [expiredLimitLabel, setExpiredLimitLabel] = useState<'30 minutes' | '1 month'>('30 minutes');
 
   const lastActivityAtRef = useRef<number>(Date.now());
   const lastRecordedActivityAtRef = useRef<number>(0);
+  const lastServerRefreshAtRef = useRef<number>(Date.now());
   const warningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const logoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -256,6 +327,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
   const logoutRef = useRef<() => Promise<void>>(async () => {});
   const suppressAuthAutoHydrateRef = useRef<boolean>(false);
+  const timeoutPolicyRef = useRef<{
+    timeoutMs: number;
+    warningMs: number;
+    limitLabel: '30 minutes' | '1 month';
+    kind: 'STUDENT' | 'STAFF';
+  }>({
+    timeoutMs: currentTimeoutMs,
+    warningMs: currentWarningMs,
+    limitLabel: currentLimitLabel,
+    kind: isStudentSession ? 'STUDENT' : 'STAFF'
+  });
+
+  timeoutPolicyRef.current = {
+    timeoutMs: currentTimeoutMs,
+    warningMs: currentWarningMs,
+    limitLabel: currentLimitLabel,
+    kind: isStudentSession ? 'STUDENT' : 'STAFF'
+  };
 
   // Purge any legacy insecure auth/credential keys on boot and sync server security state
   useEffect(() => {
@@ -299,12 +388,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           data: { session }
         } = await supabase.auth.getSession();
         if (session?.access_token) {
+          const storedMeta = readStoredSessionMeta();
+          if (storedMeta) {
+            const idleElapsed = Date.now() - storedMeta.lastActivityAt;
+            const maxAllowedMs =
+              storedMeta.kind === 'STUDENT' ? STUDENT_SESSION_TIMEOUT_MS : STAFF_SESSION_TIMEOUT_MS;
+            if (idleElapsed >= maxAllowedMs) {
+              clearStoredSessionMeta();
+              try {
+                await supabase.auth.signOut();
+              } catch {
+                // ignore
+              }
+              if (active) {
+                setExpiredLimitLabel(storedMeta.kind === 'STUDENT' ? '30 minutes' : '1 month');
+                setSessionTimedOut(true);
+              }
+              return;
+            }
+          }
+
           const { data } = await supabase.rpc('complete_supabase_jwt_login', {
             p_device_fingerprint: getDeviceFingerprint()
           });
           if (active && data?.success && data.session_token) {
+            const hydrated = hydrateAuthUserFromRpc(data, session.user?.user_metadata?.avatar_url);
+            const resolvedKind: 'STUDENT' | 'STAFF' = isStudentAuthUser(hydrated) ? 'STUDENT' : 'STAFF';
+            if (storedMeta && resolvedKind === 'STUDENT') {
+              const idleElapsed = Date.now() - storedMeta.lastActivityAt;
+              if (idleElapsed >= STUDENT_SESSION_TIMEOUT_MS) {
+                clearStoredSessionMeta();
+                try {
+                  await supabase.auth.signOut();
+                } catch {
+                  // ignore
+                }
+                setExpiredLimitLabel('30 minutes');
+                setSessionTimedOut(true);
+                return;
+              }
+            }
             setInMemoryErpSessionToken(data.session_token);
-            setUser(hydrateAuthUserFromRpc(data, session.user?.user_metadata?.avatar_url));
+            setUser(hydrated);
           }
         }
       } catch {
@@ -1111,50 +1236,79 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  const performLogout = useCallback(async (timedOut = false, broadcast = true) => {
-    clearInactivityTimers();
-    isWarningOpenRef.current = false;
-    setSessionTimeoutWarning(false);
-    setSessionTimedOut(timedOut);
-
-    if (broadcast && broadcastChannelRef.current) {
-      try {
-        broadcastChannelRef.current.postMessage({ type: 'LOGOUT', timedOut });
-      } catch {
-        // ignore closed channel
-      }
+  const refreshServerSession = useCallback(async (force = false) => {
+    if (!isSupabaseConfigured || !supabase) return;
+    const now = Date.now();
+    if (!force && now - lastServerRefreshAtRef.current < SERVER_SESSION_REFRESH_INTERVAL_MS) {
+      return;
     }
-
-    if (isSupabaseConfigured && supabase) {
-      try {
-        await supabase.rpc('logout_erp_session');
-      } catch {
-        // ignore network errors during sign-out cleanup
-      }
-      try {
-        await supabase.auth.signOut();
-      } catch {
-        // ignore
-      }
-    }
+    lastServerRefreshAtRef.current = now;
     try {
-      await firebaseSignOut(firebaseAuth);
+      await supabase.rpc('refresh_erp_session');
     } catch {
-      // ignore
+      // ignore if RPC is unavailable or network is offline
     }
+  }, []);
 
-    setInMemoryErpSessionToken(null);
-    setGoogleAuthUser(null);
-    setUser(null);
-    if (typeof window !== 'undefined') {
+  const performLogout = useCallback(
+    async (
+      timedOut = false,
+      broadcast = true,
+      limitLabelOverride?: '30 minutes' | '1 month'
+    ) => {
+      clearInactivityTimers();
+      isWarningOpenRef.current = false;
+      setSessionTimeoutWarning(false);
+      if (timedOut) {
+        setExpiredLimitLabel(limitLabelOverride || timeoutPolicyRef.current.limitLabel);
+      }
+      setSessionTimedOut(timedOut);
+      clearStoredSessionMeta();
+
+      if (broadcast && broadcastChannelRef.current) {
+        try {
+          broadcastChannelRef.current.postMessage({
+            type: 'LOGOUT',
+            timedOut,
+            limitLabel: limitLabelOverride || timeoutPolicyRef.current.limitLabel
+          });
+        } catch {
+          // ignore closed channel
+        }
+      }
+
+      if (isSupabaseConfigured && supabase) {
+        try {
+          await supabase.rpc('logout_erp_session');
+        } catch {
+          // ignore network errors during sign-out cleanup
+        }
+        try {
+          await supabase.auth.signOut();
+        } catch {
+          // ignore
+        }
+      }
       try {
-        LEGACY_AUTH_STORAGE_KEYS.forEach(k => window.localStorage.removeItem(k));
+        await firebaseSignOut(firebaseAuth);
       } catch {
         // ignore
       }
-      window.dispatchEvent(new CustomEvent('nss-auth-logout'));
-    }
-  }, [clearInactivityTimers]);
+
+      setInMemoryErpSessionToken(null);
+      setGoogleAuthUser(null);
+      setUser(null);
+      if (typeof window !== 'undefined') {
+        try {
+          LEGACY_AUTH_STORAGE_KEYS.forEach(k => window.localStorage.removeItem(k));
+        } catch {
+          // ignore
+        }
+        window.dispatchEvent(new CustomEvent('nss-auth-logout'));
+      }
+    },
+    [clearInactivityTimers]
+  );
 
   const logout = useCallback(async () => {
     await performLogout(false);
@@ -1168,9 +1322,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (baseTimestamp: number) => {
       clearInactivityTimers();
 
+      const { timeoutMs, warningMs } = timeoutPolicyRef.current;
       const now = Date.now();
       const elapsed = Math.max(0, now - baseTimestamp);
-      const remainingToLogout = SESSION_INACTIVITY_TIMEOUT_MS - elapsed;
+      const remainingToLogout = timeoutMs - elapsed;
 
       if (remainingToLogout <= 0) {
         void logoutRef.current();
@@ -1179,7 +1334,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const startCountdownTicker = () => {
         const updateRemaining = () => {
-          const msLeft = SESSION_INACTIVITY_TIMEOUT_MS - (Date.now() - lastActivityAtRef.current);
+          const msLeft =
+            timeoutPolicyRef.current.timeoutMs - (Date.now() - lastActivityAtRef.current);
           if (msLeft <= 0) {
             setSessionTimeoutRemainingSeconds(0);
             void logoutRef.current();
@@ -1195,7 +1351,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         countdownIntervalRef.current = setInterval(updateRemaining, 1000);
       };
 
-      const remainingToWarning = SESSION_INACTIVITY_WARNING_MS - elapsed;
+      const remainingToWarning = warningMs - elapsed;
       if (remainingToWarning <= 0) {
         isWarningOpenRef.current = true;
         setSessionTimeoutWarning(true);
@@ -1203,29 +1359,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } else {
         isWarningOpenRef.current = false;
         setSessionTimeoutWarning(false);
-        warningTimerRef.current = setTimeout(() => {
-          isWarningOpenRef.current = true;
-          setSessionTimeoutWarning(true);
-          startCountdownTicker();
-        }, remainingToWarning);
+        if (remainingToWarning <= MAX_SAFE_TIMER_CHUNK_MS) {
+          warningTimerRef.current = setTimeout(() => {
+            isWarningOpenRef.current = true;
+            setSessionTimeoutWarning(true);
+            startCountdownTicker();
+          }, remainingToWarning);
+        } else {
+          warningTimerRef.current = setTimeout(() => {
+            scheduleInactivityTimers(lastActivityAtRef.current);
+          }, MAX_SAFE_TIMER_CHUNK_MS);
+        }
       }
 
-      logoutTimerRef.current = setTimeout(() => {
-        void logoutRef.current();
-      }, remainingToLogout);
+      if (remainingToLogout <= MAX_SAFE_TIMER_CHUNK_MS) {
+        logoutTimerRef.current = setTimeout(() => {
+          void logoutRef.current();
+        }, remainingToLogout);
+      } else {
+        logoutTimerRef.current = setTimeout(() => {
+          scheduleInactivityTimers(lastActivityAtRef.current);
+        }, MAX_SAFE_TIMER_CHUNK_MS);
+      }
     },
     [clearInactivityTimers]
   );
 
   const extendSession = useCallback(() => {
     const now = Date.now();
+    const { timeoutMs, warningMs, kind } = timeoutPolicyRef.current;
     lastActivityAtRef.current = now;
     lastRecordedActivityAtRef.current = now;
     isWarningOpenRef.current = false;
     setSessionTimeoutWarning(false);
-    setSessionTimeoutRemainingSeconds(
-      Math.ceil((SESSION_INACTIVITY_TIMEOUT_MS - SESSION_INACTIVITY_WARNING_MS) / 1000)
-    );
+    setSessionTimeoutRemainingSeconds(Math.ceil((timeoutMs - warningMs) / 1000));
+    writeStoredSessionMeta(kind, now);
+    void refreshServerSession(true);
 
     if (broadcastChannelRef.current) {
       try {
@@ -1236,7 +1405,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     scheduleInactivityTimers(now);
-  }, [scheduleInactivityTimers]);
+  }, [refreshServerSession, scheduleInactivityTimers]);
 
   const dismissSessionTimedOutNotice = useCallback(() => {
     setSessionTimedOut(false);
@@ -1244,7 +1413,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const activeUserId = user?.id || null;
 
-  // Enforce automatic 30-minute inactivity timeout with 25-minute warning modal
+  // Enforce role-based inactivity timeout: Students = 30 min, Staff/HOD/Admins = 1 month (30 days)
   useEffect(() => {
     if (!activeUserId) {
       clearInactivityTimers();
@@ -1257,6 +1426,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const initialTime = Date.now();
     lastActivityAtRef.current = initialTime;
     lastRecordedActivityAtRef.current = initialTime;
+    lastServerRefreshAtRef.current = initialTime;
+    writeStoredSessionMeta(timeoutPolicyRef.current.kind, initialTime);
     scheduleInactivityTimers(initialTime);
 
     let channel: BroadcastChannel | null = null;
@@ -1273,10 +1444,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               lastRecordedActivityAtRef.current = msg.at;
               isWarningOpenRef.current = false;
               setSessionTimeoutWarning(false);
+              writeStoredSessionMeta(timeoutPolicyRef.current.kind, msg.at);
               scheduleInactivityTimers(msg.at);
             }
           } else if (msg.type === 'LOGOUT') {
-            void performLogout(Boolean(msg.timedOut), false);
+            void performLogout(
+              Boolean(msg.timedOut),
+              false,
+              msg.limitLabel === '1 month' || msg.limitLabel === '30 minutes'
+                ? msg.limitLabel
+                : undefined
+            );
           }
         };
       } catch {
@@ -1285,7 +1463,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const handleUserActivity = () => {
-      // Once the 25-minute warning modal is displayed, require explicit action to extend the session
+      // Once the warning modal is displayed, require explicit action to extend the session
       if (isWarningOpenRef.current) return;
 
       const now = Date.now();
@@ -1293,6 +1471,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       lastActivityAtRef.current = now;
       lastRecordedActivityAtRef.current = now;
+      writeStoredSessionMeta(timeoutPolicyRef.current.kind, now);
+      void refreshServerSession(false);
 
       if (channel) {
         try {
@@ -1338,7 +1518,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
     };
-  }, [activeUserId, clearInactivityTimers, performLogout, scheduleInactivityTimers]);
+  }, [
+    activeUserId,
+    currentTimeoutMs,
+    clearInactivityTimers,
+    performLogout,
+    refreshServerSession,
+    scheduleInactivityTimers
+  ]);
 
   return (
     <AuthContext.Provider
@@ -1383,6 +1570,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       <SessionTimeoutModal
         isOpen={Boolean(user) && sessionTimeoutWarning}
         remainingSeconds={sessionTimeoutRemainingSeconds}
+        sessionLimitLabel={currentLimitLabel}
+        warningDescription={
+          isStudentSession
+            ? 'You have been inactive for 25 minutes. For account security, your student session will automatically end in:'
+            : 'Your 1-month staff session is nearing inactivity expiry. For account security, your session will automatically end in:'
+        }
         onStaySignedIn={extendSession}
         onLogoutNow={() => {
           void logout();
@@ -1400,7 +1593,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           <div className="flex-1 min-w-0">
             <p className="text-xs font-bold text-amber-300 uppercase tracking-wider">Session Expired</p>
             <p className="text-xs text-slate-200 mt-1 leading-relaxed">
-              You were automatically logged out after 30 minutes of inactivity. Please sign in again to continue.
+              You were automatically logged out after {expiredLimitLabel} of inactivity. Please sign in again to continue.
             </p>
           </div>
           <button

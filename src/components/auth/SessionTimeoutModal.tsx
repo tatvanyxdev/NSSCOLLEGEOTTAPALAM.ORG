@@ -4,6 +4,8 @@ import { Clock, LogOut, ShieldCheck } from 'lucide-react';
 interface SessionTimeoutModalProps {
   isOpen: boolean;
   remainingSeconds: number;
+  sessionLimitLabel?: string;
+  warningDescription?: string;
   onStaySignedIn: () => void;
   onLogoutNow: () => void;
 }
@@ -11,6 +13,8 @@ interface SessionTimeoutModalProps {
 export const SessionTimeoutModal: React.FC<SessionTimeoutModalProps> = ({
   isOpen,
   remainingSeconds,
+  sessionLimitLabel = '30 minutes',
+  warningDescription = 'You have been inactive for 25 minutes. For account security, your session will automatically end in:',
   onStaySignedIn,
   onLogoutNow
 }) => {
@@ -42,14 +46,14 @@ export const SessionTimeoutModal: React.FC<SessionTimeoutModalProps> = ({
               Session Inactivity Warning
             </h3>
             <p className="text-xs text-amber-800 dark:text-amber-300 font-medium">
-              Automatic logout scheduled after 30 minutes of inactivity
+              Automatic logout scheduled after {sessionLimitLabel} of inactivity
             </p>
           </div>
         </div>
 
         <div className="p-6 space-y-5">
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            You have been inactive for 25 minutes. For account security, your session will automatically end in:
+            {warningDescription}
           </p>
 
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center space-y-2.5">
